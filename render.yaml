@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: zoho-stock-count
+    runtime: node
+    plan: free
+    buildCommand: npm install --ignore-scripts --no-audit --no-fund
+    startCommand: npm start
+    healthCheckPath: /api/status
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ZOHO_CLIENT_ID
+        sync: false
+      - key: ZOHO_CLIENT_SECRET
+        sync: false
+      - key: ZOHO_REDIRECT_URI
+        sync: false
+      - key: ZOHO_ACCOUNTS_URL
+        value: https://accounts.zoho.com
+      - key: ZOHO_API_DOMAIN
+        value: https://www.zohoapis.com
+      - key: APP_ACCESS_PASSWORD
+        sync: false

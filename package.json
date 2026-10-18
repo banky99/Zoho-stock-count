@@ -1,0 +1,15 @@
+{
+  "name": "zoho-stock-count",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A focused stock-counting app for Zoho Inventory",
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.mjs",
+    "test": "node --test",
+    "check": "node --check server.mjs && node --check public/app.js && node --check public/csv.js"
+  },
+  "engines": {
+    "node": ">=20.18.3"
+  }
+}

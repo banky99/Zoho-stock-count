@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f6f7f3">
+    <title>Stock Count — Zoho Inventory</title>
+    <link rel="stylesheet" href="/styles.css">
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <section class="access-gate hidden" id="access-gate" aria-labelledby="access-title">
+      <form class="access-card" id="access-form">
+        <span class="brand-mark access-brand" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none"><path d="M5 10.5 16 5l11 5.5v12L16 28 5 22.5v-12Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m5.5 10.7 10.5 5.5 10.5-5.5M16 16.5V27" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+        </span>
+        <span class="eyebrow">PRIVATE TEST ENVIRONMENT</span>
+        <h1 id="access-title">Stockroom<span class="heading-period">.</span></h1>
+        <p>Enter the test password to open the Zoho stock-count workspace.</p>
+        <label for="access-password">Test access password</label>
+        <input id="access-password" name="password" type="password" autocomplete="current-password" required>
+        <p class="access-error hidden" id="access-error" role="alert"></p>
+        <button class="primary-button" id="access-submit" type="submit">Continue <span aria-hidden="true">→</span></button>
+      </form>
+    </section>
+    <div class="app-shell" id="app-shell">
+      <aside class="sidebar">
+        <a class="brand" href="/" aria-label="Stock Count home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none"><path d="M5 10.5 16 5l11 5.5v12L16 28 5 22.5v-12Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m5.5 10.7 10.5 5.5 10.5-5.5M16 16.5V27M10.5 8 21.7 14" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+          </span>
+          <span class="brand-copy"><strong>Stockroom</strong><small>for Zoho Inventory</small></span>
+        </a>
+
+        <div class="sidebar-label">WORKSPACE</div>
+        <nav class="main-nav" aria-label="Main navigation">
+          <a class="nav-link active" href="#count-workspace" aria-current="page">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4.75h8a2 2 0 0 1 2 2v12.5H6V6.75a2 2 0 0 1 2-2ZM9 3v3.5m6-3.5v3.5M9 11h6m-6 4h6"/></svg>
+            Stock count
+            <span class="nav-indicator"></span>
+          </a>
+          <a class="nav-link" href="#count-workspace" id="history-link">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.25 12a7.75 7.75 0 1 0 2.27-5.48L4.25 9m0-4v4h4m3.75-1v4l2.5 1.5"/></svg>
+            Count history
+            <span class="nav-soon">soon</span>
+          </a>
+        </nav>
+
+        <div class="sidebar-bottom">
+          <div class="help-card">
+            <span class="help-icon" aria-hidden="true">?</span>
+            <div><strong>Count with confidence</strong><p>We check Zoho's latest stock before any adjustment is made.</p></div>
+          </div>
+          <div class="account-row">
+            <span class="account-avatar">SC</span>
+            <span class="account-meta"><strong>Stock count</strong><small>Private workspace</small></span>
+            <span class="secure-mark" title="OAuth tokens stay on this server" aria-label="OAuth tokens stay on this server">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4.25" y="8.5" width="11.5" height="8" rx="1.5"/><path d="M6.75 8.5V6a3.25 3.25 0 0 1 6.5 0v2.5m-3.25 3v2"/></svg>
+            </span>
+          </div>
+        </div>
+      </aside>
+
+      <main id="count-workspace" class="main-content">
+        <header class="topbar">
+          <div class="breadcrumbs"><span>Workspace</span><span class="crumb-divider">/</span><strong>Stock count</strong></div>
+          <div class="topbar-right">
+            <span class="live-label"><span class="live-dot"></span> LIVE INVENTORY</span>
+            <button class="icon-button" id="refresh-button" type="button" title="Refresh inventory" aria-label="Refresh inventory">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4.8 10a7.5 7.5 0 0 1 13-2.7L20 12m-.8 2a7.5 7.5 0 0 1-13 2.7L4 12"/></svg>
+            </button>
+            <button class="connect-button" id="connect-button" type="button">Connect Zoho</button>
+            <button class="connect-button connected-button hidden" id="disconnect-button" type="button">Disconnect</button>
+          </div>
+        </header>
+
+        <section class="page-content">
+          <div class="page-heading">
+            <div>
+              <div class="eyebrow">INVENTORY CONTROL <span>·</span> <span id="today-label"></span></div>
+              <h1>Stock count<span class="heading-period">.</span></h1>
+              <p class="heading-description">Make your shelves match your system. Count what's there, we'll handle the rest.</p>
+            </div>
+            <div class="connection-pill" id="connection-pill"><span class="connection-indicator"></span><span id="connection-label">Not connected</span></div>
+          </div>
+
+          <div class="notice hidden" id="notice" role="status" aria-live="polite">
+            <span class="notice-icon" id="notice-icon"></span>
+            <span id="notice-text"></span>
+            <button class="notice-close" id="notice-close" type="button" aria-label="Dismiss message">×</button>
+          </div>
+
+          <section class="setup-panel hidden" id="setup-panel" aria-labelledby="setup-title">
+            <div class="setup-art" aria-hidden="true">
+              <div class="setup-orbit orbit-one"></div><div class="setup-orbit orbit-two"></div>
+              <div class="setup-box"><span></span><span></span><span></span></div>
+              <div class="setup-check">✓</div>
+            </div>
+            <div class="setup-copy">
+              <span class="eyebrow">ONE-TIME SETUP</span>
+              <h2 id="setup-title">Your inventory, in sync.</h2>
+              <p>Connect your Zoho Inventory account to pull in your items and locations. Stock counts are verified against Zoho before an adjustment is posted.</p>
+              <ol class="setup-steps">
+                <li><span>1</span><div><strong>Add your Zoho OAuth keys</strong><small>Copy <code>.env.example</code> to <code>.env</code> and add your client ID and secret.</small></div></li>
+                <li><span>2</span><div><strong>Register the callback URL</strong><small>Use <code>http://localhost:3000/api/auth/callback</code> in the Zoho API Console.</small></div></li>
+                <li><span>3</span><div><strong>Connect securely</strong><small>Your OAuth tokens stay on this server; they are never sent to the browser.</small></div></li>
+              </ol>
+              <button class="primary-button" id="setup-connect-button" type="button" disabled>Connect Zoho Inventory <span aria-hidden="true">↗</span></button>
+              <p class="setup-hint" id="setup-hint">Add your OAuth credentials to <code>.env</code>, then restart the app.</p>
+            </div>
+          </section>
+
+          <div id="inventory-workspace" class="hidden">
+            <section class="stats-grid" aria-label="Inventory overview">
+              <article class="stat-card">
+                <div class="stat-icon icon-inventory"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm-8 4.5 8 4.6 8-4.6M12 12v9m-4-16.5 8 4.6"/></svg></div>
+                <div class="stat-label">ITEMS IN VIEW</div><strong class="stat-value" id="items-stat">—</strong><span class="stat-note">Active inventory items</span>
+              </article>
+              <article class="stat-card">
+                <div class="stat-icon icon-counted"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.3 4.3L19.5 6.8"/></svg></div>
+                <div class="stat-label">COUNTED</div><strong class="stat-value"><span id="counted-stat">0</span><span class="stat-unit"> / <span id="total-stat">0</span></span></strong><span class="stat-note">Items with a physical count</span>
+              </article>
+              <article class="stat-card">
+                <div class="stat-icon icon-variance"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v10m0 4v.5M4.7 20h14.6a1.2 1.2 0 0 0 1-1.8L13 4a1.2 1.2 0 0 0-2 0L3.7 18.2a1.2 1.2 0 0 0 1 1.8Z"/></svg></div>
+                <div class="stat-label">VARIANCES</div><strong class="stat-value" id="variance-stat">0</strong><span class="stat-note">Differences from Zoho</span>
+              </article>
+              <article class="stat-card stat-card-accent">
+                <div class="stat-accent-top"><span class="stat-label">COUNT PROGRESS</span><span class="progress-percent" id="progress-percent">0%</span></div>
+                <div class="progress-track"><span id="progress-bar"></span></div>
+                <div class="progress-caption"><span id="progress-caption">Ready when you are</span><span id="progress-total">0 items</span></div>
+              </article>
+            </section>
+
+            <section class="count-card">
+              <div class="count-card-heading">
+                <div>
+                  <h2>Count your inventory</h2>
+                  <p>Choose one warehouse. Counts are checked against its live Zoho stock before posting.</p>
+                </div>
+                <div class="count-tools">
+                  <button class="secondary-button" id="import-counts-button" type="button">Upload count quantities</button>
+                  <button class="secondary-button" id="export-counts-button" type="button">Export count sheet</button>
+                  <button class="secondary-button" id="export-items-button" type="button">Export items</button>
+                  <button class="secondary-button" id="clear-counts-button" type="button">Clear counts</button>
+                  <input class="hidden" id="counts-file-input" type="file" accept=".csv,text/csv">
+                </div>
+              </div>
+              <div class="toolbar">
+                <label class="search-box">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg>
+                  <span class="sr-only">Search inventory</span>
+                  <input id="search-input" type="search" placeholder="Search by name or SKU…" autocomplete="off">
+                  <kbd>/</kbd>
+                </label>
+                <div class="toolbar-filters">
+                  <label class="select-wrap">
+                    <span class="sr-only">Organization</span>
+                    <select id="organization-select" aria-label="Organization"></select>
+                    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 7.5 5 5 5-5"/></svg>
+                  </label>
+                  <label class="select-wrap">
+                    <span class="sr-only">Warehouse</span>
+                    <select id="location-select" aria-label="Warehouse"></select>
+                    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 7.5 5 5 5-5"/></svg>
+                  </label>
+                </div>
+              </div>
+              <div class="table-scroll">
+                <table>
+                  <thead><tr><th class="item-column">ITEM</th><th>SKU</th><th class="stock-column">IN ZOHO</th><th class="count-column">PHYSICAL COUNT</th><th class="variance-column">VARIANCE</th><th class="status-column">STATUS</th></tr></thead>
+                  <tbody id="items-body"></tbody>
+                </table>
+                <div class="table-empty hidden" id="table-empty">
+                  <span class="empty-icon">⌕</span><strong id="empty-title">No items found</strong><p id="empty-description">Try a different search or refresh your inventory.</p>
+                </div>
+              </div>
+              <div class="table-footer">
+                <span id="table-summary">Connect to Zoho to load your inventory.</span>
+                <button class="load-more-button hidden" id="load-more-button" type="button">Load more items <span aria-hidden="true">↓</span></button>
+              </div>
+            </section>
+
+            <div class="action-bar">
+              <div class="action-summary"><span class="summary-check">✓</span><span><strong id="action-summary-title">You're all set.</strong><small id="action-summary-caption">Count any items you’ve physically checked.</small></span></div>
+              <button class="primary-button submit-count-button" id="review-button" type="button" disabled>Review count <span aria-hidden="true">→</span></button>
+            </div>
+          </div>
+          <footer class="page-footer"><span>Stockroom <span class="footer-dot">·</span> Accurate counts, calmer days.</span><span class="footer-security"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4.25" y="8.5" width="11.5" height="8" rx="1.5"/><path d="M6.75 8.5V6a3.25 3.25 0 0 1 6.5 0v2.5"/></svg> Secure connection to Zoho Inventory</span></footer>
+        </section>
+      </main>
+    </div>
+
+    <dialog class="review-dialog" id="review-dialog" aria-labelledby="review-title">
+      <form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Close review dialog">×</button></form>
+      <div class="dialog-heading">
+        <span class="dialog-kicker">BEFORE YOU POST</span>
+        <h2 id="review-title">Review your count<span class="heading-period">.</span></h2>
+        <p>We'll verify each item's latest Zoho quantity and only adjust the differences below.</p>
+      </div>
+      <div class="review-summary">
+        <div><span>ITEMS COUNTED</span><strong id="review-counted">0</strong></div>
+        <div><span>KNOWN DIFFERENCES</span><strong id="review-variance">0</strong></div>
+      </div>
+      <div class="review-warehouse"><span>WAREHOUSE</span><strong id="review-warehouse">—</strong></div>
+      <div class="dialog-fields">
+        <label>Adjustment date<input id="adjustment-date" type="date" required></label>
+        <label>Reference <span class="optional-label">optional</span><input id="reference-number" type="text" maxlength="100" placeholder="e.g. October cycle count"></label>
+      </div>
+      <div class="review-warning"><span>i</span><p>This creates a quantity adjustment for the selected warehouse and uses each item's configured purchase/COGS account as the adjustment offset. Zoho uses the item's inventory asset account for the balancing entry. No separate journal is created.</p></div>
+      <div class="dialog-actions"><button class="secondary-button" id="cancel-review-button" type="button">Back to count</button><button class="primary-button" id="submit-count-button" type="button">Create adjustment <span aria-hidden="true">→</span></button></div>
+    </dialog>
+    <dialog class="success-dialog" id="success-dialog" aria-labelledby="success-title">
+      <div class="success-art" aria-hidden="true"><span>✓</span></div>
+      <span class="dialog-kicker">COUNT COMPLETE</span>
+      <h2 id="success-title">A little more accurate<span class="heading-period">.</span></h2>
+      <p id="success-message">Your stock adjustment has been created in Zoho Inventory.</p>
+      <button class="primary-button" id="finish-button" type="button">Done <span aria-hidden="true">→</span></button>
+    </dialog>
+    <dialog class="results-dialog" id="results-dialog" aria-labelledby="results-title">
+      <span class="dialog-kicker">CSV IMPORT RESULTS</span>
+      <h2 id="results-title">Import complete<span class="heading-period">.</span></h2>
+      <p class="results-summary" id="results-summary"></p>
+      <div class="results-list" id="results-list"></div>
+      <div class="dialog-actions"><button class="primary-button" id="close-results-button" type="button">Done</button></div>
+    </dialog>
+  </body>
+</html>
