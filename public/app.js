@@ -487,6 +487,7 @@ async function initialize() {
       return;
     }
     $("#access-gate").classList.add("hidden");
+    $("#app-shell").classList.remove("hidden");
     state.configured = status.configured;
     $("#connect-button").disabled = !status.configured;
     $("#setup-connect-button").disabled = !status.configured;
