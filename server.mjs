@@ -554,7 +554,7 @@ async function handleRequest(request, response) {
       return;
     }
 
-    if (accessPassword && !hasAppAccess(request)) {
+    if (url.pathname.startsWith("/api/") && accessPassword && !hasAppAccess(request)) {
       throw new HttpError(401, "Enter the test access password to continue.");
     }
 
