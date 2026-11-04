@@ -43,6 +43,7 @@ const scopes = [
   "ZohoInventory.items.READ",
   "ZohoInventory.settings.READ",
   "ZohoInventory.inventoryadjustments.CREATE",
+  "ZohoBooks.settings.READ",
 ].join(",");
 
 const zohoSessions = new Map();
@@ -308,9 +309,9 @@ async function getAccessToken(session) {
   return session.accessToken;
 }
 
-async function zohoRequest(session, path, options = {}) {
+async function zohoRequestFrom(session, baseUrl, path, options = {}) {
   const accessToken = await getAccessToken(session);
-  const response = await fetch(`${apiDomain}/inventory/v1${path}`, {
+  const response = await fetch(`${baseUrl}${path}`, {
     ...options,
     headers: {
       Authorization: `Zoho-oauthtoken ${accessToken}`,
@@ -327,6 +328,14 @@ async function zohoRequest(session, path, options = {}) {
     throw new HttpError(statusCode, message);
   }
   return data;
+}
+
+async function zohoRequest(session, path, options = {}) {
+  return zohoRequestFrom(session, `${apiDomain}/inventory/v1`, path, options);
+}
+
+async function zohoBooksRequest(session, path, options = {}) {
+  return zohoRequestFrom(session, `${apiDomain}/books/v3`, path, options);
 }
 
 function requiredString(value, label, maxLength = 200) {
@@ -990,7 +999,7 @@ async function handleAuthenticatedApi(request, response, url, user) {
         page: String(page),
         per_page: "200",
       });
-      const data = await zohoRequest(zohoSession(), `/chartofaccounts?${query}`);
+      const data = await zohoBooksRequest(zohoSession(), `/chartofaccounts?${query}`);
       accounts.push(...filterExpenseAccounts(data.chartofaccounts || data.accounts));
       if (!data.page_context?.has_more_page) {
         sendJson(response, 200, { accounts });
