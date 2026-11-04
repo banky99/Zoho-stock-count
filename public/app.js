@@ -14,6 +14,8 @@ const state = {
   locations: [],
   items: [],
   issueItems: [],
+  issueAccounts: [],
+  issueAccountsOrganizationId: "",
   pendingIssue: null,
   issues: [],
   counted: new Map(),
@@ -25,6 +27,7 @@ const state = {
 
 const $ = (selector) => document.querySelector(selector);
 const itemsBody = $("#items-body");
+let issueItemListId = 0;
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (character) => ({
@@ -153,23 +156,66 @@ function showWorkspace(workspace) {
       : "Review persistent inventory issue records, approvals, audit events, and consumption.";
 }
 
-function issueItemOptions() {
-  return '<option value="">Select an inventory item…</option>' + state.issueItems
-    .map((item) => `<option value="${escapeHtml(item.item_id)}">${escapeHtml(item.name || "Untitled item")}${item.sku ? ` · ${escapeHtml(item.sku)}` : ""}</option>`)
-    .join("");
+function issueItemLabel(item) {
+  return `${item.name || "Untitled item"}${item.sku ? ` · ${item.sku}` : ""}`;
+}
+
+function renderIssueItemOptions(input) {
+  const options = input.closest(".issue-item-picker").querySelector("[data-issue-item-options]");
+  const term = input.value.trim().toLocaleLowerCase();
+  const matches = state.issueItems
+    .filter((item) =>
+      `${item.name || ""} ${item.sku || ""} ${item.description || ""}`
+        .toLocaleLowerCase()
+        .includes(term),
+    )
+    .slice(0, 20);
+  options.innerHTML = matches.length
+    ? matches.map((item, index) => `<button class="issue-item-option" id="${options.id}-option-${index}" type="button" role="option" aria-selected="false" data-select-issue-item="${escapeHtml(item.item_id)}" data-option-index="${index}"><span>${escapeHtml(item.name || "Untitled item")}</span><small>${escapeHtml(item.sku || item.description || "")}</small></button>`).join("")
+    : '<span class="issue-item-no-options">No matching items</span>';
+  options.classList.remove("hidden");
+  input.setAttribute("aria-expanded", "true");
+  input.removeAttribute("aria-activedescendant");
+  delete input.dataset.activeIndex;
+}
+
+function closeIssueItemOptions(input) {
+  const options = input.closest(".issue-item-picker").querySelector("[data-issue-item-options]");
+  options.classList.add("hidden");
+  input.setAttribute("aria-expanded", "false");
+  input.removeAttribute("aria-activedescendant");
+  delete input.dataset.activeIndex;
+}
+
+function updateIssueAccount(row, itemId, selectedAccountId = "") {
+  const item = state.issueItems.find(
+    (candidate) => String(candidate.item_id) === itemId,
+  );
+  const select = row.querySelector("[data-expense-account]");
+  select.innerHTML = `<option value="">Use item's default${item?.purchase_account_name ? ` · ${escapeHtml(item.purchase_account_name)}` : ""}</option>` +
+    state.issueAccounts.map((account) => `<option value="${escapeHtml(account.account_id)}" data-account-name="${escapeHtml(account.account_name)}">${escapeHtml(account.account_name)} · ${escapeHtml(account.account_type === "cost_of_goods_sold" ? "COGS" : "Expense")}</option>`).join("");
+  select.value = selectedAccountId;
+  const defaultAccount = row.querySelector("[data-expense-account-default]");
+  defaultAccount.textContent = item?.purchase_account_name
+    ? `Item default: ${item.purchase_account_name}${item.purchase_account_id ? ` (${item.purchase_account_id})` : ""}`
+    : "This item has no default COGS account.";
 }
 
 function addIssueLine() {
+  const listId = `issue-item-options-${++issueItemListId}`;
   const row = document.createElement("div");
   row.className = "issue-line";
   row.innerHTML = `<div class="issue-line-header">
-    <label>Item<select data-issue-item required>${issueItemOptions()}</select></label>
+    <label class="issue-item-picker">Item
+      <input data-issue-item-search type="search" required autocomplete="off" placeholder="Search item name or SKU" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${listId}">
+      <input data-issue-item type="hidden">
+      <div class="issue-item-options hidden" id="${listId}" data-issue-item-options role="listbox"></div>
+    </label>
     <label>Quantity<input data-issue-quantity type="number" min="0.001" max="1000000000" step="any" inputmode="decimal" required></label>
     <button class="secondary-button remove-issue-line" type="button" data-remove-issue-line aria-label="Remove item line">×</button>
   </div>
   <div class="issue-line-details">
-    <label>Expense account ID<input data-expense-account-id maxlength="100" placeholder="Uses item's purchase account"></label>
-    <label>Expense account name<input data-expense-account-name maxlength="200" placeholder="Optional display name"></label>
+    <label>Expense account<select data-expense-account></select><small data-expense-account-default></small></label>
     <label>Lot / batch<select class="tracking-select" data-batch-select><option value="">Not batch allocated</option></select><span class="tracking-actions"><button class="secondary-button" type="button" data-load-tracking="batches">Load lots</button></span></label>
     <label>Serial numbers<select class="tracking-select" data-serial-select multiple aria-label="Select issued serial numbers"><option disabled>Load serial numbers first</option></select><span class="tracking-actions"><button class="secondary-button" type="button" data-load-tracking="serial-numbers">Load serials</button></span></label>
     <label>Bin / storage ID<input data-storage-id maxlength="100" placeholder="Optional Zoho bin ID"></label>
@@ -185,14 +231,40 @@ function selectedIssueLines() {
     return {
       itemId: row.querySelector("[data-issue-item]").value,
       quantity,
-      adjustmentAccountId: row.querySelector("[data-expense-account-id]").value.trim(),
-      adjustmentAccountName: row.querySelector("[data-expense-account-name]").value.trim(),
+      adjustmentAccountId: row.querySelector("[data-expense-account]").value,
+      adjustmentAccountName: row.querySelector("[data-expense-account]").selectedOptions[0]?.dataset.accountName || "",
       batches: batchId ? [{ batchId, quantity }] : [],
       serialNumbers: [...row.querySelector("[data-serial-select]").selectedOptions]
         .map((option) => option.value),
       storageId: row.querySelector("[data-storage-id]").value.trim(),
     };
   });
+}
+
+async function loadIssueAccounts(organizationId) {
+  const data = await api(`/api/accounts?organization_id=${encodeURIComponent(organizationId)}`);
+  state.issueAccounts = data.accounts || [];
+  state.issueAccountsOrganizationId = organizationId;
+  $("#issue-lines").querySelectorAll(".issue-line").forEach((row) => {
+    const selectedAccountId = row.querySelector("[data-expense-account]").value;
+    updateIssueAccount(row, row.querySelector("[data-issue-item]").value, selectedAccountId);
+  });
+}
+
+async function prepareIssueForm() {
+  const organizationId = $("#issue-organization-select").value;
+  if (!organizationId) return;
+  if (!state.issueItems.length) {
+    state.issueItems = await fetchAllZohoItems();
+  }
+  if (state.issueAccountsOrganizationId !== organizationId) {
+    try {
+      await loadIssueAccounts(organizationId);
+    } catch (error) {
+      showNotice(`Could not load Zoho expense accounts: ${error.message}`, "error");
+    }
+  }
+  if (!$("#issue-lines").children.length) addIssueLine();
 }
 
 async function encodeFile(file) {
@@ -705,6 +777,7 @@ async function initialize() {
       await loadUsers();
     } else if (state.user.role === "requester") {
       showWorkspace("issue");
+      if (status.connected) await prepareIssueForm();
     } else {
       showWorkspace("count");
     }
@@ -1110,25 +1183,28 @@ $("#disconnect-button").addEventListener("click", async () => {
 });
 $("#organization-select").addEventListener("change", async () => {
   $("#issue-organization-select").value = $("#organization-select").value;
+  state.issueItems = [];
+  state.issueAccounts = [];
+  state.issueAccountsOrganizationId = "";
+  $("#issue-lines").innerHTML = "";
   try {
     await loadLocations();
     await loadItems();
-    state.issueItems = [];
-    $("#issue-lines").innerHTML = "";
   } catch (error) {
     showNotice(error.message, "error");
   }
 });
 $("#issue-organization-select").addEventListener("change", async () => {
   $("#organization-select").value = $("#issue-organization-select").value;
+  state.issueItems = [];
+  state.issueAccounts = [];
+  state.issueAccountsOrganizationId = "";
+  $("#issue-lines").innerHTML = "";
   try {
     await loadLocations();
     await loadItems();
-    state.issueItems = [];
-    $("#issue-lines").innerHTML = "";
     if (!$("#issue-view").classList.contains("hidden")) {
-      state.issueItems = await fetchAllZohoItems();
-      addIssueLine();
+      await prepareIssueForm();
     }
   } catch (error) {
     showNotice(error.message, "error");
@@ -1184,16 +1260,31 @@ $("#issue-link").addEventListener("click", async (event) => {
   event.preventDefault();
   showWorkspace("issue");
   try {
-    if (!state.issueItems.length) {
-      state.issueItems = await fetchAllZohoItems();
-    }
-    if (!$("#issue-lines").children.length) addIssueLine();
+    await prepareIssueForm();
   } catch (error) {
     showNotice(error.message, "error");
   }
 });
 $("#add-issue-line").addEventListener("click", addIssueLine);
 $("#issue-lines").addEventListener("click", (event) => {
+  const itemOption = event.target.closest("[data-select-issue-item]");
+  if (itemOption) {
+    const row = itemOption.closest(".issue-line");
+    const item = state.issueItems.find(
+      (candidate) => String(candidate.item_id) === itemOption.dataset.selectIssueItem,
+    );
+    if (!item) return;
+    const input = row.querySelector("[data-issue-item-search]");
+    input.value = issueItemLabel(item);
+    input.dataset.selectedLabel = input.value;
+    input.setCustomValidity("");
+    row.querySelector("[data-issue-item]").value = String(item.item_id);
+    closeIssueItemOptions(input);
+    updateIssueAccount(row, String(item.item_id));
+    row.querySelector("[data-batch-select]").innerHTML = '<option value="">Not batch allocated</option>';
+    row.querySelector("[data-serial-select]").innerHTML = '<option disabled>Load serial numbers first</option>';
+    return;
+  }
   const removeButton = event.target.closest("[data-remove-issue-line]");
   if (removeButton) {
     removeButton.closest(".issue-line").remove();
@@ -1202,6 +1293,57 @@ $("#issue-lines").addEventListener("click", (event) => {
   const trackingButton = event.target.closest("[data-load-tracking]");
   if (trackingButton) void loadIssueTrackingOptions(trackingButton);
 });
+$("#issue-lines").addEventListener("focusin", (event) => {
+  const input = event.target.closest("[data-issue-item-search]");
+  if (input) renderIssueItemOptions(input);
+});
+$("#issue-lines").addEventListener("focusout", (event) => {
+  const input = event.target.closest("[data-issue-item-search]");
+  if (!input) return;
+  setTimeout(() => {
+    if (!input.closest(".issue-line").contains(document.activeElement)) {
+      closeIssueItemOptions(input);
+    }
+  }, 0);
+});
+$("#issue-lines").addEventListener("input", (event) => {
+  const input = event.target.closest("[data-issue-item-search]");
+  if (!input) return;
+  const row = input.closest(".issue-line");
+  if (input.value !== input.dataset.selectedLabel) {
+    row.querySelector("[data-issue-item]").value = "";
+    delete input.dataset.selectedLabel;
+    input.setCustomValidity("Choose an item from the matching suggestions.");
+    updateIssueAccount(row, "");
+    row.querySelector("[data-batch-select]").innerHTML = '<option value="">Not batch allocated</option>';
+    row.querySelector("[data-serial-select]").innerHTML = '<option disabled>Load serial numbers first</option>';
+  }
+  renderIssueItemOptions(input);
+});
+$("#issue-lines").addEventListener("keydown", (event) => {
+  const input = event.target.closest("[data-issue-item-search]");
+  if (!input) return;
+  const options = input.closest(".issue-item-picker").querySelectorAll("[data-select-issue-item]");
+  if (event.key === "Escape") {
+    closeIssueItemOptions(input);
+    return;
+  }
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const current = Number(input.dataset.activeIndex ?? (event.key === "ArrowDown" ? -1 : options.length));
+    const next = Math.max(0, Math.min(options.length - 1, current + (event.key === "ArrowDown" ? 1 : -1)));
+    if (options.length) {
+      input.dataset.activeIndex = String(next);
+      input.setAttribute("aria-activedescendant", options[next].id);
+      options.forEach((option, index) => option.setAttribute("aria-selected", String(index === next)));
+    }
+    return;
+  }
+  if (event.key === "Enter" && input.dataset.activeIndex != null) {
+    event.preventDefault();
+    options[Number(input.dataset.activeIndex)]?.click();
+  }
+});
 $("#issue-lines").addEventListener("change", (event) => {
   const batchSelect = event.target.closest("[data-batch-select]");
   if (batchSelect) {
@@ -1209,16 +1351,6 @@ $("#issue-lines").addEventListener("change", (event) => {
       '<option disabled>Load serial numbers first</option>';
     return;
   }
-  const itemSelect = event.target.closest("[data-issue-item]");
-  if (!itemSelect) return;
-  const item = state.issueItems.find(
-    (candidate) => String(candidate.item_id) === itemSelect.value,
-  );
-  const row = itemSelect.closest(".issue-line");
-  row.querySelector("[data-expense-account-id]").value = item?.purchase_account_id || "";
-  row.querySelector("[data-expense-account-name]").value = item?.purchase_account_name || "";
-  row.querySelector("[data-batch-select]").innerHTML = '<option value="">Not batch allocated</option>';
-  row.querySelector("[data-serial-select]").innerHTML = '<option disabled>Load serial numbers first</option>';
 });
 $("#issue-form").addEventListener("submit", (event) => void openIssueReview(event));
 $("#cancel-issue-review").addEventListener("click", () => $("#issue-review-dialog").close());

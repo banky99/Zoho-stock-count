@@ -13,9 +13,13 @@ export class PersistenceError extends Error {
 export class Persistence {
   constructor(pool = new Pool({
     connectionString: process.env.DATABASE_URL,
-    ssl: process.env.DATABASE_SSL === "true"
-      ? { rejectUnauthorized: process.env.DATABASE_SSL_REJECT_UNAUTHORIZED !== "false" }
-      : undefined,
+    ...(process.env.DATABASE_SSL === "true"
+      ? {
+          ssl: {
+            rejectUnauthorized: process.env.DATABASE_SSL_REJECT_UNAUTHORIZED !== "false",
+          },
+        }
+      : {}),
     max: 10,
     connectionTimeoutMillis: 10_000,
     idleTimeoutMillis: 30_000,

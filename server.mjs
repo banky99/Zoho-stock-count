@@ -365,6 +365,24 @@ function getItemStock(item, locationId) {
   return Number.isFinite(amount) ? amount : null;
 }
 
+export function filterExpenseAccounts(accounts) {
+  const eligibleTypes = new Set(["cost_of_goods_sold", "expense", "other_expense"]);
+  return (Array.isArray(accounts) ? accounts : [])
+    .filter((account) =>
+      account?.account_id &&
+      account?.account_name &&
+      String(account.is_active).toLowerCase() !== "false" &&
+      String(account.status || "").toLowerCase() !== "inactive" &&
+      eligibleTypes.has(String(account.account_type || "").toLowerCase()),
+    )
+    .map((account) => ({
+      account_id: String(account.account_id),
+      account_name: String(account.account_name),
+      account_type: String(account.account_type).toLowerCase(),
+    }))
+    .sort((left, right) => left.account_name.localeCompare(right.account_name));
+}
+
 function getItemAdjustmentAccount(item) {
   const accountId = String(item?.purchase_account_id ?? "").trim();
   if (!accountId) {
@@ -962,6 +980,24 @@ async function handleAuthenticatedApi(request, response, url, user) {
     const data = await zohoRequest(zohoSession(), `/locations?${query}`);
     sendJson(response, 200, { locations: data.locations || [] });
     return;
+  }
+  if (request.method === "GET" && pathname === "/api/accounts") {
+    const organizationId = requiredString(url.searchParams.get("organization_id") || "", "Organization ID", 100);
+    const accounts = [];
+    for (let page = 1; page <= 1000; page++) {
+      const query = new URLSearchParams({
+        organization_id: organizationId,
+        page: String(page),
+        per_page: "200",
+      });
+      const data = await zohoRequest(zohoSession(), `/chartofaccounts?${query}`);
+      accounts.push(...filterExpenseAccounts(data.chartofaccounts || data.accounts));
+      if (!data.page_context?.has_more_page) {
+        sendJson(response, 200, { accounts });
+        return;
+      }
+    }
+    throw new HttpError(502, "Zoho returned more expense accounts than the app can load safely.");
   }
   if (request.method === "GET" && pathname === "/api/item-tracking") {
     const organizationId = requiredString(url.searchParams.get("organization_id") || "", "Organization ID", 100);

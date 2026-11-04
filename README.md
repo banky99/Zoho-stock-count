@@ -13,7 +13,7 @@ A small web app for counting physical inventory and creating quantity adjustment
 
 1. In the [Zoho API Console](https://api-console.zoho.com/), create a **Server-based Applications** client.
 2. Add the local callback `http://localhost:3000/api/auth/callback` and your deployed callback URL as authorized redirect URIs.
-3. Create a PostgreSQL database and copy `.env.example` to `.env`.
+3. Create a PostgreSQL database and copy `.env.example` to `.env`. For Neon, install the CLI with `npm i -g neon@latest`, then link and deploy your Postgres service with `neon init -y --org-id <org-id> --project-id <project-id> --branch <branch> --services postgres` and `neon deploy`. The CLI pulls the pooled connection string into `.env` as `DATABASE_URL`; use `npx neon@latest` in place of `neon` if the global install is unavailable.
 4. Set `DATABASE_URL`, `BOOTSTRAP_ADMIN_EMAIL`, and a unique `BOOTSTRAP_ADMIN_PASSWORD` of at least 14 characters. These bootstrap credentials create the first admin only when the database has no users.
 5. Generate a 32-byte encryption key with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` and set `TOKEN_ENCRYPTION_KEY`. Keep it secret and stable; stored Zoho refresh tokens cannot be decrypted if this key is changed or lost.
 6. Set `ZOHO_CLIENT_ID` and `ZOHO_CLIENT_SECRET`. Set `ZOHO_ACCOUNTS_URL` and `ZOHO_API_DOMAIN` to the matching Zoho data center. For example, an EU account uses `https://accounts.zoho.eu` and `https://www.zohoapis.eu`.
@@ -21,7 +21,7 @@ A small web app for counting physical inventory and creating quantity adjustment
 
 The OAuth flow requests read access to items and settings, plus permission to create inventory adjustments. A Zoho user must approve access in Zoho.
 
-For a hosted PostgreSQL service that requires TLS, set `DATABASE_SSL=true`. Certificate verification remains enabled unless `DATABASE_SSL_REJECT_UNAUTHORIZED=false` is explicitly configured.
+Neon connection URLs enable TLS through their `sslmode` parameter. The app preserves SSL options from the URL; for a hosted PostgreSQL service whose URL does not specify SSL, set `DATABASE_SSL=true`. Certificate verification remains enabled unless `DATABASE_SSL_REJECT_UNAUTHORIZED=false` is explicitly configured.
 
 ## Count inventory
 
@@ -29,7 +29,7 @@ Choose an organization and one warehouse, search or load items, and enter physic
 
 ## Issue inventory
 
-Open **Inventory issue** to request stock for a department, cost center, project, or work order. Each issue records a reason, reference/document link, requester, recipient, and supporting files. Select the organization and warehouse, add item lines, and review the destination expense account. Item purchase accounts are used by default; enter an expense account ID and name to override the mapping for a line.
+Open **Inventory issue** to request stock for a department, cost center, project, or work order. Each issue records a reason, reference/document link, requester, recipient, and supporting files. Select the organization and warehouse, search item lines by name or SKU, and optionally choose an active expense or COGS account from Zoho's chart of accounts. Leaving the account selector on its default uses the item's configured purchase/COGS account.
 
 The app checks live warehouse stock before creating the Zoho quantity adjustment. Lot-tracked items can load available batches and select a batch per line; add another line to split an item across batches. Serial-tracked items can load and select available serial numbers, one per whole unit. Bin/storage IDs can be provided for items that require bin allocation. Zoho revalidates the stock and tracking allocations when the negative adjustment is created.
 
@@ -62,4 +62,5 @@ The web service uses Render's free plan in this starter blueprint; it may sleep 
 ## Commands
 
 - `npm start` — run the local web app
+- `npm run build` — validate JavaScript syntax (the Node app runs directly without a compilation step)
 - `npm test` — run the Node.js unit tests

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   getItemStock,
   getItemAdjustmentAccount,
+  filterExpenseAccounts,
   handleCountSubmission,
   handleIssueSubmission,
   numeric,
@@ -71,6 +72,21 @@ test("adjustment account uses the item's configured purchase/COGS account", () =
     () => getItemAdjustmentAccount({ name: "Unmapped item" }),
     /no purchase\/COGS account configured.*No adjustment was made/,
   );
+});
+
+test("expense account choices include active expense and COGS accounts only", () => {
+  assert.deepEqual(filterExpenseAccounts([
+    { account_id: "cogs-1", account_name: "Cost of Goods Sold", account_type: "cost_of_goods_sold" },
+    { account_id: "expense-1", account_name: "Office Expense", account_type: "expense", is_active: true },
+    { account_id: "other-expense-1", account_name: "Other Expense", account_type: "other_expense" },
+    { account_id: "income-1", account_name: "Sales", account_type: "income" },
+    { account_id: "inactive-1", account_name: "Old Expense", account_type: "expense", is_active: false },
+    { account_id: "inactive-2", account_name: "Closed Expense", account_type: "expense", status: "inactive" },
+  ]), [
+    { account_id: "cogs-1", account_name: "Cost of Goods Sold", account_type: "cost_of_goods_sold" },
+    { account_id: "expense-1", account_name: "Office Expense", account_type: "expense" },
+    { account_id: "other-expense-1", account_name: "Other Expense", account_type: "other_expense" },
+  ]);
 });
 
 test("withConcurrency preserves result order and limits parallel work", async () => {
@@ -249,6 +265,42 @@ test("inventory issue verifies live stock and posts a negative Zoho adjustment",
   assert.equal(result.adjustmentId, "adjustment-1");
   assert.equal(result.issuedItems, 1);
   assert.equal(calls.length, 3);
+});
+
+test("inventory issue falls back to the item's purchase account when no account override is selected", async () => {
+  const request = async (_session, path, options = {}) => {
+    if (path.startsWith("/items/item-1?")) {
+      return {
+        item: {
+          item_id: "item-1",
+          name: "Prototype part",
+          item_type: "inventory",
+          track_inventory: true,
+          purchase_account_id: "default-cogs",
+          purchase_account_name: "Default COGS",
+          locations: [{ location_id: "warehouse-1", location_stock_on_hand: "8" }],
+        },
+      };
+    }
+    if (path.startsWith("/inventoryadjustments?")) {
+      const adjustment = JSON.parse(options.body);
+      assert.equal(adjustment.line_items[0].adjustment_account_id, "default-cogs");
+      assert.equal(adjustment.line_items[0].adjustment_account_name, "Default COGS");
+      return { inventory_adjustment: { inventory_adjustment_id: "adjustment-default" } };
+    }
+    throw new Error(`Unexpected Zoho request: ${path}`);
+  };
+  const result = await handleIssueSubmission({}, {
+    ...issueRequest,
+    lines: [{
+      ...issueRequest.lines[0],
+      adjustmentAccountId: "",
+      adjustmentAccountName: "",
+      batches: [],
+      storageId: "",
+    }],
+  }, request);
+  assert.equal(result.adjustmentId, "adjustment-default");
 });
 
 test("inventory issue stops before posting when live stock is insufficient", async () => {
