@@ -3,7 +3,7 @@ services:
     name: zoho-stock-count
     runtime: node
     plan: free
-    buildCommand: npm install --ignore-scripts --no-audit --no-fund
+    buildCommand: npm ci --ignore-scripts --no-audit --no-fund
     startCommand: npm start
     healthCheckPath: /api/status
     autoDeploy: true
@@ -20,5 +20,23 @@ services:
         value: https://accounts.zoho.com
       - key: ZOHO_API_DOMAIN
         value: https://www.zohoapis.com
-      - key: APP_ACCESS_PASSWORD
+      - key: DATABASE_URL
+        fromDatabase:
+          name: zoho-stock-count-db
+          property: connectionString
+      - key: DATABASE_SSL
+        value: "false"
+      - key: BOOTSTRAP_ADMIN_EMAIL
         sync: false
+      - key: BOOTSTRAP_ADMIN_PASSWORD
+        sync: false
+      - key: BOOTSTRAP_ADMIN_NAME
+        value: System administrator
+      - key: TOKEN_ENCRYPTION_KEY
+        sync: false
+
+databases:
+  - name: zoho-stock-count-db
+    plan: basic-256mb
+    databaseName: zoho_stock_count
+    user: zoho_stock_count

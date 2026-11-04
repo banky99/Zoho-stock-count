@@ -4,10 +4,16 @@ import {
   getItemStock,
   getItemAdjustmentAccount,
   handleCountSubmission,
+  handleIssueSubmission,
   numeric,
+  normalizeIssueSubmission,
+  parseIssueAttachments,
   requiredString,
+  hashPassword,
+  verifyPassword,
   withConcurrency,
 } from "./server.mjs";
+import { Persistence, PersistenceError } from "./persistence.mjs";
 
 test("getItemStock reads stock for the selected location", () => {
   const item = {
@@ -80,4 +86,281 @@ test("withConcurrency preserves result order and limits parallel work", async ()
 
   assert.deepEqual(results, [6, 4, 2]);
   assert.equal(maximumActive, 2);
+});
+
+const issueRequest = {
+  organizationId: "org-1",
+  locationId: "warehouse-1",
+  date: "2026-10-18",
+  reason: "Internal Consumption",
+  department: "R&D",
+  costCenter: "CC-10",
+  project: "Prototype A",
+  workOrder: "WO-22",
+  referenceNumber: "REQ-7",
+  documentReference: "https://example.test/requisition/7",
+  requestedBy: "Requester",
+  approvedBy: "Supervisor",
+  issuedBy: "Storekeeper",
+  receivedBy: "Recipient",
+  notes: "Prototype testing",
+  lines: [{
+    itemId: "item-1",
+    quantity: 2,
+    adjustmentAccountId: "expense-1",
+    adjustmentAccountName: "Testing and QA",
+    batches: [{ batchId: "batch-1", quantity: 2 }],
+    serialNumbers: [],
+    storageId: "bin-1",
+  }],
+};
+
+test("normalizeIssueSubmission keeps optional workflow names and requires valid allocation", () => {
+  const normalized = normalizeIssueSubmission(issueRequest);
+  assert.equal(normalized.lines[0].quantity, 2);
+  assert.equal(normalized.metadata.requestedBy, "Requester");
+  assert.equal(normalized.metadata.approvedBy, "Supervisor");
+  assert.throws(
+    () => normalizeIssueSubmission({
+      ...issueRequest,
+      lines: [{ ...issueRequest.lines[0], quantity: 3 }],
+    }),
+    /Batch allocations must be positive and add up/,
+  );
+});
+
+test("password hashes verify without storing plaintext", async () => {
+  const password = "long secure test password";
+  const hashed = await hashPassword(password);
+  assert.match(hashed, /^scrypt\$[a-f0-9]{32}\$[a-f0-9]{128}$/);
+  assert.notEqual(hashed, password);
+  assert.equal(await verifyPassword(password, hashed), true);
+  assert.equal(await verifyPassword("different password", hashed), false);
+  assert.equal(await verifyPassword(password, "invalid"), false);
+});
+
+test("attachment validation accepts JPEG extensions and rejects mismatched content", () => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0x00]);
+  assert.equal(parseIssueAttachments([{
+    name: "photo.jpeg",
+    contentType: "image/jpeg",
+    data: jpeg.toString("base64"),
+  }])[0].content.length, jpeg.length);
+  assert.throws(() => parseIssueAttachments([{
+    name: "photo.png",
+    contentType: "image/png",
+    data: jpeg.toString("base64"),
+  }]), /contents do not match/);
+});
+
+function mockPersistence(issue, actorId = "approver-1") {
+  const queries = [];
+  const client = {
+    async query(sql, values = []) {
+      queries.push({ sql, values });
+      if (sql.startsWith("SELECT id, status, created_by")) {
+        return { rows: issue ? [issue] : [] };
+      }
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const persistence = new Persistence({
+    async connect() { return client; },
+  });
+  return { persistence, queries, actorId };
+}
+
+test("approval transitions reject self-approval and commit a separate approver", async () => {
+  const issue = { id: "issue-1", status: "pending_approval", created_by: "requester-1" };
+  const { persistence, queries } = mockPersistence(issue);
+  await assert.rejects(
+    persistence.transitionIssue("issue-1", { id: "requester-1", role: "approver" }, "approve"),
+    (error) => error instanceof PersistenceError && error.statusCode === 403,
+  );
+  assert.ok(queries.some(({ sql }) => sql === "ROLLBACK"));
+
+  queries.length = 0;
+  const transition = await persistence.transitionIssue(
+    "issue-1",
+    { id: "approver-1", role: "approver" },
+    "approve",
+  );
+  assert.equal(transition.status, "approved");
+  assert.ok(queries.some(({ sql }) => sql.includes("UPDATE inventory_issues SET status = $2")));
+  assert.ok(queries.some(({ sql }) => sql === "COMMIT"));
+});
+
+test("admin can unlock an uncertain posting only after explicit retry action", async () => {
+  const { persistence, queries } = mockPersistence({
+    id: "issue-1",
+    status: "posting",
+    created_by: "requester-1",
+  });
+  const transition = await persistence.transitionIssue(
+    "issue-1",
+    { id: "admin-1", role: "admin" },
+    "retry",
+  );
+  assert.equal(transition.status, "retry");
+  assert.ok(queries.some(({ sql }) => sql.includes("SET status = 'approved'")));
+});
+
+test("inventory issue verifies live stock and posts a negative Zoho adjustment", async () => {
+  const calls = [];
+  const request = async (_session, path, options = {}) => {
+    calls.push({ path, options });
+    if (path.startsWith("/items/item-1?")) {
+      return {
+        item: {
+          item_id: "item-1",
+          name: "Prototype part",
+          item_type: "inventory",
+          track_inventory: true,
+          purchase_account_id: "default-expense",
+          locations: [{ location_id: "warehouse-1", location_stock_on_hand: "8" }],
+        },
+      };
+    }
+    if (path.startsWith("/items/batches?")) {
+      return { batches: [{ batch_id: "batch-1", balance_quantity: 4, status: "active" }] };
+    }
+    if (path.startsWith("/inventoryadjustments?")) {
+      const adjustment = JSON.parse(options.body);
+      assert.equal(adjustment.reason, "Internal Consumption");
+      assert.match(adjustment.description, /Approved by \(recorded\): Supervisor/);
+      assert.equal(adjustment.line_items[0].quantity_adjusted, -2);
+      assert.equal(adjustment.line_items[0].adjustment_account_id, "expense-1");
+      assert.deepEqual(adjustment.line_items[0].batches, [
+        { batch_id: "batch-1", out_quantity: 2 },
+      ]);
+      assert.deepEqual(adjustment.line_items[0].storages, [
+        { storage_id: "bin-1", out_quantity: 2 },
+      ]);
+      return {
+        inventory_adjustment: { inventory_adjustment_id: "adjustment-1" },
+        message: "Created",
+      };
+    }
+    throw new Error(`Unexpected Zoho request: ${path}`);
+  };
+
+  const result = await handleIssueSubmission({}, issueRequest, request);
+  assert.equal(result.adjustmentId, "adjustment-1");
+  assert.equal(result.issuedItems, 1);
+  assert.equal(calls.length, 3);
+});
+
+test("inventory issue stops before posting when live stock is insufficient", async () => {
+  const request = async (_session, path) => {
+    if (path.startsWith("/items/item-1?")) {
+      return {
+        item: {
+          item_type: "inventory",
+          track_inventory: true,
+          locations: [{ location_id: "warehouse-1", location_stock_on_hand: "1" }],
+        },
+      };
+    }
+    throw new Error(`Unexpected Zoho request: ${path}`);
+  };
+
+  await assert.rejects(
+    handleIssueSubmission({}, issueRequest, request),
+    /exceeds the 1 units currently available/,
+  );
+});
+
+test("inventory issue validates aggregate batch availability before posting", async () => {
+  const body = {
+    ...issueRequest,
+    lines: [
+      { ...issueRequest.lines[0], quantity: 2 },
+      { ...issueRequest.lines[0], quantity: 2 },
+    ],
+  };
+  const request = async (_session, path) => {
+    if (path.startsWith("/items/item-1?")) {
+      return {
+        item: {
+          item_type: "inventory",
+          track_inventory: true,
+          locations: [{ location_id: "warehouse-1", location_stock_on_hand: "8" }],
+        },
+      };
+    }
+    if (path.startsWith("/items/batches?")) {
+      return { batches: [{ batch_id: "batch-1", balance_quantity: 3, status: "active" }] };
+    }
+    throw new Error("The adjustment must not be posted with insufficient batch stock.");
+  };
+
+  await assert.rejects(
+    handleIssueSubmission({}, body, request),
+    /Selected batch batch-1 is unavailable or has insufficient stock/,
+  );
+});
+
+test("inventory issue validates serial availability against the selected warehouse", async () => {
+  const body = {
+    ...issueRequest,
+    lines: [{
+      ...issueRequest.lines[0],
+      quantity: 2,
+      batches: [],
+      serialNumbers: ["SER-1", "SER-2"],
+    }],
+  };
+  const request = async (_session, path, options = {}) => {
+    if (path.startsWith("/items/item-1?")) {
+      return {
+        item: {
+          item_type: "inventory",
+          track_inventory: true,
+          locations: [{ location_id: "warehouse-1", location_stock_on_hand: "8" }],
+        },
+      };
+    }
+    if (path.startsWith("/items/serialnumbers?")) {
+      return {
+        serial_numbers: [
+          { serialnumber: "SER-1", status: "active", is_transacted_out: false },
+          { serialnumber: "SER-2", status: "active", is_transacted_out: false },
+        ],
+      };
+    }
+    if (path.startsWith("/inventoryadjustments?")) {
+      assert.deepEqual(JSON.parse(options.body).line_items[0].serial_numbers, ["SER-1", "SER-2"]);
+      return { inventory_adjustment: { inventory_adjustment_id: "adjustment-serial" } };
+    }
+    throw new Error(`Unexpected Zoho request: ${path}`);
+  };
+
+  const result = await handleIssueSubmission({}, body, request);
+  assert.equal(result.adjustmentId, "adjustment-serial");
+});
+
+test("inventory issue requires one unique serial number per whole unit", () => {
+  assert.throws(
+    () => normalizeIssueSubmission({
+      ...issueRequest,
+      lines: [{
+        ...issueRequest.lines[0],
+        quantity: 2,
+        batches: [],
+        serialNumbers: ["SERIAL-1"],
+      }],
+    }),
+    /exactly one serial number for each whole unit/,
+  );
+  assert.throws(
+    () => normalizeIssueSubmission({
+      ...issueRequest,
+      lines: [
+        { ...issueRequest.lines[0], quantity: 1, serialNumbers: ["SERIAL-1"], batches: [] },
+        { ...issueRequest.lines[0], quantity: 1, serialNumbers: ["SERIAL-1"], batches: [] },
+      ],
+    }),
+    /serial number can only be issued once/,
+  );
 });

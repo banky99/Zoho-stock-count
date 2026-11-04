@@ -7,9 +7,12 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env server.mjs",
     "test": "node --test",
-    "check": "node --check server.mjs && node --check public/app.js && node --check public/csv.js"
+    "check": "node --check server.mjs && node --check persistence.mjs && node --check public/app.js && node --check public/csv.js"
   },
   "engines": {
     "node": ">=20.18.3"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
   }
 }

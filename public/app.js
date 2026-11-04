@@ -7,10 +7,15 @@ import {
 
 const state = {
   configured: false,
+  authenticated: false,
   connected: false,
+  user: null,
   organizations: [],
   locations: [],
   items: [],
+  issueItems: [],
+  pendingIssue: null,
+  issues: [],
   counted: new Map(),
   page: 1,
   hasMore: false,
@@ -98,12 +103,185 @@ async function api(path, options = {}) {
 
 function setConnection(connected) {
   state.connected = connected;
+  state.authenticated = Boolean(state.user);
   $("#connection-pill").classList.toggle("connected", connected);
   $("#connection-label").textContent = connected ? "Zoho connected" : "Not connected";
   $("#connect-button").classList.toggle("hidden", connected);
   $("#disconnect-button").classList.toggle("hidden", !connected);
-  $("#setup-panel").classList.toggle("hidden", connected);
-  $("#inventory-workspace").classList.toggle("hidden", !connected);
+  $("#setup-panel").classList.toggle("hidden", connected || !state.authenticated);
+  $("#inventory-workspace").classList.toggle("hidden", !state.authenticated);
+  if (state.user) {
+    $("#account-name").textContent = state.user.displayName;
+    $("#account-role").textContent = state.user.role;
+    $("#account-avatar").textContent = state.user.displayName.slice(0, 2).toUpperCase();
+    $("#admin-link").classList.toggle("hidden", state.user.role !== "admin");
+    $("#count-link").classList.toggle("hidden", !["admin", "storekeeper"].includes(state.user.role));
+    $("#approvals-link").classList.toggle("hidden", !["admin", "approver", "storekeeper"].includes(state.user.role));
+    $("#reports-link").classList.toggle("hidden", !["admin", "approver", "storekeeper"].includes(state.user.role));
+  } else {
+    $("#count-link").classList.add("hidden");
+    $("#approvals-link").classList.add("hidden");
+    $("#reports-link").classList.add("hidden");
+    $("#admin-link").classList.add("hidden");
+  }
+}
+
+function showWorkspace(workspace) {
+  const views = {
+    count: ["count-view", "count-link", "Stock count"],
+    issue: ["issue-view", "issue-link", "Inventory issue"],
+    history: ["issue-history-view", "issue-history-link", "Issue history"],
+    approvals: ["approvals-view", "approvals-link", "Approvals"],
+    reports: ["reports-view", "reports-link", "Issue reports"],
+    admin: ["admin-view", "admin-link", "User access"],
+  };
+  const [activeView, activeLink, title] = views[workspace] || views.count;
+  for (const [viewId] of Object.values(views)) {
+    $(`#${viewId}`).classList.toggle("hidden", viewId !== activeView);
+  }
+  for (const [, linkId] of Object.values(views)) {
+    const link = $(`#${linkId}`);
+    link.classList.toggle("active", linkId === activeLink);
+    link.toggleAttribute("aria-current", linkId === activeLink);
+  }
+  $(".breadcrumbs strong").textContent = title;
+  $(".page-heading h1").innerHTML = `${escapeHtml(title)}<span class="heading-period">.</span>`;
+  $(".heading-description").textContent = workspace === "issue"
+    ? "Record and allocate inventory consumption with a traceable Zoho transaction."
+    : workspace === "count"
+      ? "Make your shelves match your system. Count what's there, we'll handle the rest."
+      : "Review persistent inventory issue records, approvals, audit events, and consumption.";
+}
+
+function issueItemOptions() {
+  return '<option value="">Select an inventory item…</option>' + state.issueItems
+    .map((item) => `<option value="${escapeHtml(item.item_id)}">${escapeHtml(item.name || "Untitled item")}${item.sku ? ` · ${escapeHtml(item.sku)}` : ""}</option>`)
+    .join("");
+}
+
+function addIssueLine() {
+  const row = document.createElement("div");
+  row.className = "issue-line";
+  row.innerHTML = `<div class="issue-line-header">
+    <label>Item<select data-issue-item required>${issueItemOptions()}</select></label>
+    <label>Quantity<input data-issue-quantity type="number" min="0.001" max="1000000000" step="any" inputmode="decimal" required></label>
+    <button class="secondary-button remove-issue-line" type="button" data-remove-issue-line aria-label="Remove item line">×</button>
+  </div>
+  <div class="issue-line-details">
+    <label>Expense account ID<input data-expense-account-id maxlength="100" placeholder="Uses item's purchase account"></label>
+    <label>Expense account name<input data-expense-account-name maxlength="200" placeholder="Optional display name"></label>
+    <label>Lot / batch<select class="tracking-select" data-batch-select><option value="">Not batch allocated</option></select><span class="tracking-actions"><button class="secondary-button" type="button" data-load-tracking="batches">Load lots</button></span></label>
+    <label>Serial numbers<select class="tracking-select" data-serial-select multiple aria-label="Select issued serial numbers"><option disabled>Load serial numbers first</option></select><span class="tracking-actions"><button class="secondary-button" type="button" data-load-tracking="serial-numbers">Load serials</button></span></label>
+    <label>Bin / storage ID<input data-storage-id maxlength="100" placeholder="Optional Zoho bin ID"></label>
+  </div>
+  <p class="issue-line-hint">Each line can use one batch; add another line to split an issue across lots. Select one serial per whole unit. Bin IDs are optional unless your Zoho item requires bin tracking.</p>`;
+  $("#issue-lines").append(row);
+}
+
+function selectedIssueLines() {
+  return [...$("#issue-lines").querySelectorAll(".issue-line")].map((row) => {
+    const quantity = Number(row.querySelector("[data-issue-quantity]").value);
+    const batchId = row.querySelector("[data-batch-select]").value;
+    return {
+      itemId: row.querySelector("[data-issue-item]").value,
+      quantity,
+      adjustmentAccountId: row.querySelector("[data-expense-account-id]").value.trim(),
+      adjustmentAccountName: row.querySelector("[data-expense-account-name]").value.trim(),
+      batches: batchId ? [{ batchId, quantity }] : [],
+      serialNumbers: [...row.querySelector("[data-serial-select]").selectedOptions]
+        .map((option) => option.value),
+      storageId: row.querySelector("[data-storage-id]").value.trim(),
+    };
+  });
+}
+
+async function encodeFile(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 32_768) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 32_768));
+  }
+  return {
+    name: file.name,
+    contentType: file.type || ({
+      pdf: "application/pdf",
+      png: "image/png",
+      jpg: "image/jpeg",
+      jpeg: "image/jpeg",
+      txt: "text/plain",
+      csv: "text/csv",
+    }[file.name.split(".").pop().toLowerCase()] || ""),
+    data: btoa(binary),
+  };
+}
+
+async function issuePayload() {
+  const files = [...$("#issue-attachments").files];
+  if (files.length > 5 || files.some((file) => file.size > 4_000_000) ||
+      files.reduce((total, file) => total + file.size, 0) > 7_000_000) {
+    throw new Error("Attach up to five files, no larger than 4 MB each and 7 MB total.");
+  }
+  return {
+    organizationId: $("#issue-organization-select").value,
+    locationId: $("#issue-location-select").value,
+    date: $("#issue-date").value,
+    reason: $("#issue-reason").value.trim(),
+    department: $("#issue-department").value.trim(),
+    costCenter: $("#issue-cost-center").value.trim(),
+    project: $("#issue-project").value.trim(),
+    workOrder: $("#issue-work-order").value.trim(),
+    referenceNumber: $("#issue-reference").value.trim(),
+    documentReference: $("#issue-document").value.trim(),
+    receivedBy: $("#issue-received-by").value.trim(),
+    notes: $("#issue-notes").value.trim(),
+    lines: selectedIssueLines(),
+    attachments: await Promise.all(files.map(encodeFile)),
+  };
+}
+
+async function loadIssueTrackingOptions(button) {
+  const row = button.closest(".issue-line");
+  const itemId = row.querySelector("[data-issue-item]").value;
+  const locationId = $("#issue-location-select").value;
+  if (!itemId || !locationId) {
+    showNotice("Select an item and warehouse before loading its tracking details.", "warning");
+    return;
+  }
+  const kind = button.dataset.loadTracking;
+  const query = new URLSearchParams({
+    organization_id: $("#issue-organization-select").value,
+    item_id: itemId,
+    location_id: locationId,
+    type: kind,
+  });
+  if (kind === "serial-numbers") {
+    const batchId = row.querySelector("[data-batch-select]").value;
+    if (batchId) query.set("batch_id", batchId);
+  }
+  button.disabled = true;
+  button.textContent = "Loading…";
+  try {
+    const data = await api(`/api/item-tracking?${query}`);
+    if (kind === "batches") {
+      const select = row.querySelector("[data-batch-select]");
+      select.innerHTML = '<option value="">Not batch allocated</option>' + (data.batches || [])
+        .map((batch) => `<option value="${escapeHtml(batch.batch_id)}">${escapeHtml(batch.batch_number || batch.batch_id)} · ${formatNumber(Number(batch.balance_quantity) || 0)} available</option>`)
+        .join("");
+      if (!data.batches?.length) showNotice("Zoho returned no available lots for this item at the selected warehouse.", "warning");
+    } else {
+      const select = row.querySelector("[data-serial-select]");
+      select.innerHTML = (data.serialNumbers || [])
+        .map((serial) => `<option value="${escapeHtml(serial.serialnumber)}">${escapeHtml(serial.serialnumber)}</option>`)
+        .join("");
+      if (!data.serialNumbers?.length) showNotice("Zoho returned no available serial numbers for this item at the selected warehouse.", "warning");
+      else showNotice("Select one serial number for each whole unit on this line.");
+    }
+  } catch (error) {
+    showNotice(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = kind === "batches" ? "Load lots" : "Load serials";
+  }
 }
 
 function updateStats() {
@@ -236,26 +414,33 @@ async function loadItems({ append = false, preserveCounts = false } = {}) {
 async function loadLocations() {
   const organizationId = $("#organization-select").value;
   const select = $("#location-select");
+  const issueSelect = $("#issue-location-select");
   state.locations = [];
   select.innerHTML = '<option value="">Select a warehouse…</option>';
+  issueSelect.innerHTML = '<option value="">Select a warehouse…</option>';
   if (!organizationId) return;
   const data = await api(`/api/locations?organization_id=${encodeURIComponent(organizationId)}`);
   state.locations = (data.locations || []).filter((location) => location.status !== "inactive");
-  select.innerHTML = '<option value="">Select a warehouse…</option>' + state.locations
+  const options = '<option value="">Select a warehouse…</option>' + state.locations
     .map((location) => `<option value="${escapeHtml(location.location_id)}">${escapeHtml(location.location_name || "Unnamed location")}</option>`)
     .join("");
+  select.innerHTML = options;
+  issueSelect.innerHTML = options;
   if (state.locations.length === 1) {
     select.value = String(state.locations[0].location_id);
   }
+  issueSelect.value = select.value;
 }
 
 async function loadOrganizations() {
   const data = await api("/api/organizations");
   state.organizations = data.organizations || [];
   const select = $("#organization-select");
-  select.innerHTML = state.organizations
+  const options = state.organizations
     .map((organization) => `<option value="${escapeHtml(organization.organization_id)}">${escapeHtml(organization.name || "Organization")}</option>`)
     .join("");
+  select.innerHTML = options;
+  $("#issue-organization-select").innerHTML = options;
   if (!state.organizations.length) {
     throw new Error("No Zoho Inventory organizations were found for this account.");
   }
@@ -470,6 +655,7 @@ async function initialize() {
     day: "numeric",
   }).format(new Date()).toUpperCase();
   $("#adjustment-date").value = today();
+  $("#issue-date").value = today();
   const query = new URLSearchParams(location.search);
   if (query.has("connection")) {
     const result = query.get("connection");
@@ -480,14 +666,18 @@ async function initialize() {
   }
   try {
     const status = await api("/api/status");
-    if (status.accessRequired && !status.accessGranted) {
+    if (!status.authenticated) {
+      state.user = null;
+      state.authenticated = false;
+      $("#access-title").innerHTML = "Welcome back<span class=\"heading-period\">.</span>";
       $("#access-gate").classList.remove("hidden");
       $("#app-shell").classList.add("hidden");
-      $("#access-password").focus();
+      $("#access-email").focus();
       return;
     }
     $("#access-gate").classList.add("hidden");
     $("#app-shell").classList.remove("hidden");
+    state.user = status.user;
     state.configured = status.configured;
     $("#connect-button").disabled = !status.configured;
     $("#setup-connect-button").disabled = !status.configured;
@@ -500,6 +690,24 @@ async function initialize() {
     } else {
       setConnection(false);
     }
+    if (location.hash === "#issue-history-view") {
+      showWorkspace("history");
+      await loadIssues();
+    } else if (location.hash === "#approvals-view" && !$("#approvals-link").classList.contains("hidden")) {
+      showWorkspace("approvals");
+      await loadApprovals();
+    } else if (location.hash === "#reports-view" && !$("#reports-link").classList.contains("hidden")) {
+      showWorkspace("reports");
+      setReportDates();
+      await loadReport();
+    } else if (location.hash === "#admin-view" && state.user.role === "admin") {
+      showWorkspace("admin");
+      await loadUsers();
+    } else if (state.user.role === "requester") {
+      showWorkspace("issue");
+    } else {
+      showWorkspace("count");
+    }
   } catch (error) {
     setConnection(false);
     showNotice(error.message, "error");
@@ -509,14 +717,15 @@ async function initialize() {
 $("#access-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const input = $("#access-password");
+  const email = $("#access-email");
   const submit = $("#access-submit");
   const error = $("#access-error");
   error.classList.add("hidden");
   submit.disabled = true;
   try {
-    await api("/api/access/login", {
+    await api("/api/login", {
       method: "POST",
-      body: JSON.stringify({ password: input.value }),
+      body: JSON.stringify({ email: email.value, password: input.value }),
     });
     input.value = "";
     await initialize();
@@ -551,6 +760,88 @@ function openReview() {
     $("#location-select").selectedOptions[0]?.textContent || "Selected warehouse";
   $("#adjustment-date").value = today();
   $("#review-dialog").showModal();
+}
+
+async function openIssueReview(event) {
+  event.preventDefault();
+  const form = $("#issue-form");
+  if (!form.reportValidity()) return;
+  const lines = selectedIssueLines();
+  if (!lines.length || lines.some((line) => !line.itemId || !Number.isFinite(line.quantity) || line.quantity <= 0)) {
+    showNotice("Select an item and a positive quantity for every issue line.", "warning");
+    return;
+  }
+  const missingAccount = lines.find((line) => {
+    const item = state.issueItems.find(
+      (candidate) => String(candidate.item_id) === line.itemId,
+    );
+    return !line.adjustmentAccountId && !item?.purchase_account_id;
+  });
+  if (missingAccount) {
+    showNotice("Enter an expense account ID for every item without a configured purchase account.", "warning");
+    return;
+  }
+  try {
+    state.pendingIssue = await issuePayload();
+  } catch (error) {
+    showNotice(error.message, "warning");
+    return;
+  }
+  const unitCount = lines.reduce((sum, line) => sum + line.quantity, 0);
+  $("#issue-review-summary").textContent =
+    `${lines.length} line${lines.length === 1 ? "" : "s"} · ${formatNumber(unitCount)} unit${unitCount === 1 ? "" : "s"} · ${state.pendingIssue.reason}. Requested by ${state.user.displayName}; it will be reviewed by a separate approver.`;
+  $("#issue-review-warehouse").textContent =
+    $("#issue-location-select").selectedOptions[0]?.textContent || "Selected warehouse";
+  $("#issue-review-lines").innerHTML = lines.map((line) => {
+    const item = state.issueItems.find(
+      (candidate) => String(candidate.item_id) === line.itemId,
+    );
+    const accountName = line.adjustmentAccountName || item?.purchase_account_name || "Zoho account";
+    const accountId = line.adjustmentAccountId || item?.purchase_account_id || "missing";
+    const allocations = [
+      line.batches.length ? `Batch: ${line.batches[0].batchId}` : "",
+      line.serialNumbers.length ? `Serials: ${line.serialNumbers.join(", ")}` : "",
+      line.storageId ? `Bin ID: ${line.storageId}` : "",
+    ].filter(Boolean);
+    return `<div class="issue-review-line"><strong>${escapeHtml(item?.name || line.itemId)} · ${formatNumber(line.quantity)}</strong><span>${escapeHtml(accountName)} (${escapeHtml(accountId)})</span>${allocations.length ? `<small>${escapeHtml(allocations.join(" · "))}</small>` : ""}</div>`;
+  }).join("");
+  $("#issue-review-dialog").showModal();
+}
+
+async function submitIssue() {
+  if (!state.pendingIssue) return;
+  const button = $("#submit-issue-button");
+  button.disabled = true;
+  button.textContent = "Verifying live stock…";
+  try {
+    const result = await api("/api/issues", {
+      method: "POST",
+      body: JSON.stringify(state.pendingIssue),
+    });
+    $("#issue-review-dialog").close();
+    showNotice(`${result.message} Request ${result.issueId}.`);
+    state.pendingIssue = null;
+    const organizationId = $("#issue-organization-select").value;
+    const locationId = $("#issue-location-select").value;
+    $("#issue-form").reset();
+    $("#issue-organization-select").value = organizationId;
+    $("#issue-location-select").value = locationId;
+    $("#issue-date").value = today();
+    $("#issue-lines").innerHTML = "";
+    addIssueLine();
+    $("#issue-attachments").value = "";
+    try {
+      await loadIssues();
+    } catch (error) {
+      showNotice(`Request ${result.issueId} was created, but the history refresh failed: ${error.message}`, "warning");
+    }
+  } catch (error) {
+    $("#issue-review-dialog").close();
+    showNotice(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.innerHTML = 'Submit for approval <span aria-hidden="true">→</span>';
+  }
 }
 
 async function submitCount() {
@@ -592,6 +883,196 @@ async function submitCount() {
   }
 }
 
+function formatIssueDate(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.valueOf())
+    ? "—"
+    : new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric" }).format(date);
+}
+
+function renderIssueRows(bodyId, emptyId, issues) {
+  const body = $(`#${bodyId}`);
+  body.innerHTML = issues.map((issue) => {
+    const allocation = [
+      issue.metadata?.department,
+      issue.metadata?.project,
+      issue.metadata?.workOrder,
+    ].filter(Boolean).join(" · ") || "—";
+    const actions = [`<button class="table-action" type="button" data-issue-action="view" data-issue-id="${escapeHtml(issue.id)}">View</button>`];
+    if (issue.status === "pending_approval" && ["admin", "approver"].includes(state.user.role) &&
+        issue.created_by !== state.user.id) {
+      actions.push(`<button class="table-action" type="button" data-issue-action="approve" data-issue-id="${escapeHtml(issue.id)}">Approve</button>`);
+      actions.push(`<button class="table-action table-action-danger" type="button" data-issue-action="reject" data-issue-id="${escapeHtml(issue.id)}">Reject</button>`);
+    }
+    if (issue.status === "approved" && ["admin", "storekeeper"].includes(state.user.role)) {
+      actions.push(`<button class="table-action" type="button" data-issue-action="issue" data-issue-id="${escapeHtml(issue.id)}">Issue stock</button>`);
+    }
+    if (["posting", "posting_failed"].includes(issue.status) && state.user.role === "admin") {
+      actions.push(`<button class="table-action table-action-danger" type="button" data-issue-action="retry" data-issue-id="${escapeHtml(issue.id)}">Confirm no Zoho post & unlock</button>`);
+    }
+    return `<tr>
+      <td>${escapeHtml(formatIssueDate(issue.created_at))}</td>
+      <td>${escapeHtml(issue.reference_number || issue.id.slice(0, 8))}</td>
+      <td>${escapeHtml(issue.requested_by || "—")}</td>
+      <td>${escapeHtml(allocation)}</td>
+      <td>${formatNumber(Number(issue.line_count) || 0)} lines · ${formatNumber(Number(issue.total_quantity) || 0)} units</td>
+      <td><span class="issue-status status-${escapeHtml(issue.status)}">${escapeHtml(issue.status.replaceAll("_", " "))}</span></td>
+      <td><div class="issue-row-actions">${actions.join("")}</div></td>
+    </tr>`;
+  }).join("");
+  $(`#${emptyId}`).classList.toggle("hidden", issues.length > 0);
+}
+
+async function loadIssueHistory() {
+  const data = await api("/api/issues?limit=100");
+  state.issues = data.issues;
+  renderIssueRows("issue-history-body", "issue-history-empty", state.issues);
+  $("#issue-history-caption").textContent =
+    `${state.issues.length} most recent issue${state.issues.length === 1 ? "" : "s"}`;
+}
+
+async function loadApprovals() {
+  const [pending, approved] = await Promise.all([
+    api("/api/issues?status=pending_approval&limit=100"),
+    api("/api/issues?status=approved&limit=100"),
+  ]);
+  renderIssueRows("approvals-body", "approvals-empty", pending.issues);
+  renderIssueRows("approved-body", "approved-empty", approved.issues);
+  $("#approvals-caption").textContent =
+    `${pending.issues.length} request${pending.issues.length === 1 ? "" : "s"} awaiting an independent decision.`;
+  $("#approved-caption").textContent =
+    `${approved.issues.length} approved issue${approved.issues.length === 1 ? "" : "s"} ready for storekeeper posting.`;
+}
+
+async function loadIssues() {
+  await loadIssueHistory();
+  if (!$("#approvals-link").classList.contains("hidden")) await loadApprovals();
+}
+
+function renderReportTable(containerId, rows, nameKey, quantityLabel = "Quantity") {
+  const container = $(`#${containerId}`);
+  if (!rows.length) {
+    container.innerHTML = '<p class="report-empty">No issued transactions in this period.</p>';
+    return;
+  }
+  container.innerHTML = `<table><thead><tr><th>${escapeHtml(nameKey)}</th><th>${escapeHtml(quantityLabel)}</th><th>ISSUES</th></tr></thead><tbody>${rows.map((row) =>
+    `<tr><td>${escapeHtml(row[nameKey === "Item" ? "item_name" : nameKey === "Requester" ? "requester" : nameKey.toLowerCase()])}</td><td>${formatNumber(Number(row.quantity) || 0)}</td><td>${formatNumber(Number(row.issue_count) || 0)}</td></tr>`,
+  ).join("")}</tbody></table>`;
+}
+
+function setReportDates() {
+  if (!$("#report-from").value) {
+    $("#report-from").value = `${today().slice(0, 7)}-01`;
+  }
+  if (!$("#report-to").value) $("#report-to").value = today();
+}
+
+async function loadReport() {
+  setReportDates();
+  const from = $("#report-from").value;
+  const to = $("#report-to").value;
+  const query = new URLSearchParams({ from, to });
+  const data = await api(`/api/reports/consumption?${query}`);
+  $("#report-summary").innerHTML = `
+    <article class="stat-card"><span class="stat-label">ISSUES POSTED</span><strong class="stat-value">${formatNumber(data.summary.issue_count)}</strong></article>
+    <article class="stat-card"><span class="stat-label">ITEM LINES</span><strong class="stat-value">${formatNumber(data.summary.line_count)}</strong></article>
+    <article class="stat-card"><span class="stat-label">UNITS ISSUED</span><strong class="stat-value">${formatNumber(data.summary.quantity_issued)}</strong></article>`;
+  renderReportTable("report-departments", data.byDepartment, "department");
+  renderReportTable("report-projects", data.byProject, "project");
+  renderReportTable("report-items", data.byItem, "Item");
+  renderReportTable("report-requesters", data.byRequester, "Requester");
+  renderReportTable("report-monthly", data.byMonth.map((row) => ({
+    ...row,
+    month: row.month,
+  })), "month");
+}
+
+async function loadUsers() {
+  const { users } = await api("/api/admin/users");
+  $("#users-caption").textContent = `${users.length} account${users.length === 1 ? "" : "s"}`;
+  $("#users-body").innerHTML = users.map((user) => {
+    const isSelf = user.id === state.user.id;
+    return `<tr data-user-id="${escapeHtml(user.id)}">
+      <td>${escapeHtml(user.display_name)}</td><td>${escapeHtml(user.email)}</td>
+      <td><select data-user-role aria-label="Role for ${escapeHtml(user.email)}" ${isSelf ? "disabled" : ""}>
+        ${["requester", "approver", "storekeeper", "admin"].map((role) =>
+    `<option value="${role}" ${role === user.role ? "selected" : ""}>${role}</option>`,
+  ).join("")}</select></td>
+      <td><label class="user-active-toggle"><input data-user-active type="checkbox" ${user.active ? "checked" : ""} ${isSelf ? "disabled" : ""}> ${user.active ? "Active" : "Disabled"}</label></td>
+      <td>${isSelf ? "Current account" : `<input data-user-password type="password" minlength="14" maxlength="128" placeholder="Optional reset" aria-label="New password for ${escapeHtml(user.email)}"><button class="table-action" type="button" data-save-user>Save</button>`}</td>
+    </tr>`;
+  }).join("");
+}
+
+async function showIssueDetails(issueId) {
+  const { issue } = await api(`/api/issues/${encodeURIComponent(issueId)}`);
+  const metadata = issue.metadata || {};
+  const details = [
+    ["Status", issue.status.replaceAll("_", " ")],
+    ["Requested by", issue.requested_by],
+    ["Approved by", issue.approved_by],
+    ["Issued by", issue.issued_by],
+    ["Department / cost center", [metadata.department, metadata.costCenter].filter(Boolean).join(" / ")],
+    ["Project / work order", [metadata.project, metadata.workOrder].filter(Boolean).join(" / ")],
+    ["Reason", issue.reason],
+    ["Reference / document", [issue.reference_number, metadata.documentReference].filter(Boolean).join(" · ")],
+    ["Zoho adjustment", issue.external_adjustment_id],
+    ["Notes", metadata.notes],
+    ["Rejection reason", issue.rejection_reason],
+    ["Posting error", issue.posting_error],
+  ].filter(([, value]) => value);
+  const attachments = issue.attachments.length
+    ? `<h3>Documents</h3><ul>${issue.attachments.map((file) =>
+    `<li><a href="/api/issues/${encodeURIComponent(issue.id)}/attachments/${encodeURIComponent(file.id)}" data-attachment-link="${escapeHtml(issue.id)}" data-attachment-id="${escapeHtml(file.id)}">${escapeHtml(file.original_name)}</a> (${Math.ceil(file.size_bytes / 1024)} KB)</li>`,
+  ).join("")}</ul>`
+    : "";
+  const lines = `<h3>Items</h3><ul>${issue.lines.map((line) =>
+    `<li>${escapeHtml(line.item_name)} · ${formatNumber(Number(line.quantity))} · ${escapeHtml(line.adjustment_account_name || line.adjustment_account_id)}</li>`,
+  ).join("")}</ul>`;
+  const audit = `<h3>Audit trail</h3><ol class="audit-events">${issue.events.map((event) =>
+    `<li><strong>${escapeHtml(event.action.replaceAll("_", " "))}</strong> · ${escapeHtml(event.actor)} · ${escapeHtml(formatIssueDate(event.created_at))}${event.details?.reason ? ` — ${escapeHtml(event.details.reason)}` : ""}</li>`,
+  ).join("")}</ol>`;
+  $("#issue-detail-content").innerHTML = `<dl class="issue-detail-list">${details.map(([label, value]) =>
+    `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`,
+  ).join("")}</dl>${lines}${attachments}${audit}`;
+  $("#issue-detail-dialog").showModal();
+}
+
+async function performIssueAction(button) {
+  const { issueAction: action, issueId } = button.dataset;
+  if (action === "view") {
+    await showIssueDetails(issueId);
+    return;
+  }
+  let suffix = action;
+  let body;
+  if (action === "approve" && !confirm("Approve this inventory issue request?")) return;
+  if (action === "reject") {
+    const reason = prompt("Reason for rejecting this request:");
+    if (!reason?.trim()) return;
+    body = { reason: reason.trim() };
+  }
+  if (action === "issue" && !confirm("Post this approved issue to Zoho and deduct stock now?")) return;
+  if (action === "retry" && !confirm("First confirm in Zoho that no adjustment exists for this issue. Unlock it for another posting attempt?")) return;
+  button.disabled = true;
+  try {
+    const result = await api(`/api/issues/${encodeURIComponent(issueId)}/${suffix}`, {
+      method: "POST",
+      ...(["approve", "reject"].includes(action) ? { body: JSON.stringify(body || {}) } : {}),
+    });
+    showNotice(result.message || `Issue ${result.status.replaceAll("_", " ")}.`);
+    try {
+      await loadIssues();
+    } catch (error) {
+      showNotice(`The issue action completed, but the history refresh failed: ${error.message}`, "warning");
+    }
+  } catch (error) {
+    showNotice(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
 itemsBody.addEventListener("input", (event) => {
   const input = event.target.closest("[data-count-input]");
   if (!input) return;
@@ -628,18 +1109,49 @@ $("#disconnect-button").addEventListener("click", async () => {
   }
 });
 $("#organization-select").addEventListener("change", async () => {
+  $("#issue-organization-select").value = $("#organization-select").value;
   try {
     await loadLocations();
     await loadItems();
+    state.issueItems = [];
+    $("#issue-lines").innerHTML = "";
+  } catch (error) {
+    showNotice(error.message, "error");
+  }
+});
+$("#issue-organization-select").addEventListener("change", async () => {
+  $("#organization-select").value = $("#issue-organization-select").value;
+  try {
+    await loadLocations();
+    await loadItems();
+    state.issueItems = [];
+    $("#issue-lines").innerHTML = "";
+    if (!$("#issue-view").classList.contains("hidden")) {
+      state.issueItems = await fetchAllZohoItems();
+      addIssueLine();
+    }
   } catch (error) {
     showNotice(error.message, "error");
   }
 });
 $("#location-select").addEventListener("change", () => {
+  $("#issue-location-select").value = $("#location-select").value;
   if (state.counted.size) {
     state.counted.clear();
     showNotice("Counts cleared because the warehouse changed. Enter the physical counts for the selected warehouse.", "warning");
   }
+  renderItems();
+});
+$("#issue-location-select").addEventListener("change", () => {
+  $("#location-select").value = $("#issue-location-select").value;
+  if (state.counted.size) {
+    state.counted.clear();
+    showNotice("Counts cleared because the warehouse changed. Enter the physical counts for the selected warehouse.", "warning");
+  }
+  $("#issue-lines").querySelectorAll(".issue-line").forEach((row) => {
+    row.querySelector("[data-batch-select]").innerHTML = '<option value="">Not batch allocated</option>';
+    row.querySelector("[data-serial-select]").innerHTML = '<option disabled>Load serial numbers first</option>';
+  });
   renderItems();
 });
 $("#search-input").addEventListener("input", (event) => {
@@ -664,6 +1176,207 @@ $("#counts-file-input").addEventListener("change", (event) => {
   if (file) void importCountFile(file).catch((error) => showNotice(error.message, "error"));
 });
 $("#review-button").addEventListener("click", openReview);
+$("#count-link").addEventListener("click", (event) => {
+  event.preventDefault();
+  showWorkspace("count");
+});
+$("#issue-link").addEventListener("click", async (event) => {
+  event.preventDefault();
+  showWorkspace("issue");
+  try {
+    if (!state.issueItems.length) {
+      state.issueItems = await fetchAllZohoItems();
+    }
+    if (!$("#issue-lines").children.length) addIssueLine();
+  } catch (error) {
+    showNotice(error.message, "error");
+  }
+});
+$("#add-issue-line").addEventListener("click", addIssueLine);
+$("#issue-lines").addEventListener("click", (event) => {
+  const removeButton = event.target.closest("[data-remove-issue-line]");
+  if (removeButton) {
+    removeButton.closest(".issue-line").remove();
+    return;
+  }
+  const trackingButton = event.target.closest("[data-load-tracking]");
+  if (trackingButton) void loadIssueTrackingOptions(trackingButton);
+});
+$("#issue-lines").addEventListener("change", (event) => {
+  const batchSelect = event.target.closest("[data-batch-select]");
+  if (batchSelect) {
+    batchSelect.closest(".issue-line").querySelector("[data-serial-select]").innerHTML =
+      '<option disabled>Load serial numbers first</option>';
+    return;
+  }
+  const itemSelect = event.target.closest("[data-issue-item]");
+  if (!itemSelect) return;
+  const item = state.issueItems.find(
+    (candidate) => String(candidate.item_id) === itemSelect.value,
+  );
+  const row = itemSelect.closest(".issue-line");
+  row.querySelector("[data-expense-account-id]").value = item?.purchase_account_id || "";
+  row.querySelector("[data-expense-account-name]").value = item?.purchase_account_name || "";
+  row.querySelector("[data-batch-select]").innerHTML = '<option value="">Not batch allocated</option>';
+  row.querySelector("[data-serial-select]").innerHTML = '<option disabled>Load serial numbers first</option>';
+});
+$("#issue-form").addEventListener("submit", (event) => void openIssueReview(event));
+$("#cancel-issue-review").addEventListener("click", () => $("#issue-review-dialog").close());
+$("#submit-issue-button").addEventListener("click", () => void submitIssue());
+$("#issue-history-link").addEventListener("click", (event) => {
+  event.preventDefault();
+  showWorkspace("history");
+  void loadIssues().catch((error) => showNotice(error.message, "error"));
+});
+$("#approvals-link").addEventListener("click", (event) => {
+  event.preventDefault();
+  showWorkspace("approvals");
+  void loadApprovals().catch((error) => showNotice(error.message, "error"));
+});
+$("#reports-link").addEventListener("click", (event) => {
+  event.preventDefault();
+  showWorkspace("reports");
+  setReportDates();
+  void loadReport().catch((error) => showNotice(error.message, "error"));
+});
+$("#admin-link").addEventListener("click", (event) => {
+  event.preventDefault();
+  showWorkspace("admin");
+  void loadUsers().catch((error) => showNotice(error.message, "error"));
+});
+for (const bodyId of ["issue-history-body", "approvals-body", "approved-body"]) {
+  $(`#${bodyId}`).addEventListener("click", (event) => {
+    const button = event.target.closest("[data-issue-action]");
+    if (button) void performIssueAction(button);
+  });
+}
+$("#refresh-issues-button").addEventListener("click", () => void loadIssues().catch((error) => showNotice(error.message, "error")));
+$("#refresh-approvals-button").addEventListener("click", () => void loadApprovals().catch((error) => showNotice(error.message, "error")));
+$("#load-report-button").addEventListener("click", () => void loadReport().catch((error) => showNotice(error.message, "error")));
+$("#refresh-users-button").addEventListener("click", () => void loadUsers().catch((error) => showNotice(error.message, "error")));
+$("#create-user-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    await api("/api/admin/users", {
+      method: "POST",
+      body: JSON.stringify({
+        displayName: $("#new-user-name").value.trim(),
+        email: $("#new-user-email").value.trim(),
+        role: $("#new-user-role").value,
+        password: $("#new-user-password").value,
+      }),
+    });
+    form.reset();
+    showNotice("User account created. Share the temporary password securely.");
+    try {
+      await loadUsers();
+    } catch (error) {
+      showNotice(`The account was created, but the account list refresh failed: ${error.message}`, "warning");
+    }
+  } catch (error) {
+    showNotice(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+$("#users-body").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-save-user]");
+  if (!button) return;
+  const row = button.closest("[data-user-id]");
+  const password = row.querySelector("[data-user-password]").value;
+  button.disabled = true;
+  try {
+    await api(`/api/admin/users/${encodeURIComponent(row.dataset.userId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        role: row.querySelector("[data-user-role]").value,
+        active: row.querySelector("[data-user-active]").checked,
+        ...(password ? { password } : {}),
+      }),
+    });
+    showNotice("User access updated.");
+    try {
+      await loadUsers();
+    } catch (error) {
+      showNotice(`Access was updated, but the account list refresh failed: ${error.message}`, "warning");
+    }
+  } catch (error) {
+    showNotice(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+$("#password-change-button").addEventListener("click", () => $("#password-dialog").showModal());
+$("#cancel-password-button").addEventListener("click", () => $("#password-dialog").close());
+$("#password-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  try {
+    await api("/api/account/password", {
+      method: "POST",
+      body: JSON.stringify({
+        currentPassword: $("#current-password").value,
+        newPassword: $("#new-password").value,
+      }),
+    });
+    $("#password-dialog").close();
+    form.reset();
+    state.user = null;
+    state.authenticated = false;
+    $("#app-shell").classList.add("hidden");
+    $("#access-gate").classList.remove("hidden");
+    $("#access-password").value = "";
+    $("#access-email").focus();
+    showNotice("Password updated. Sign in with your new password.");
+  } catch (error) {
+    showNotice(error.message, "error");
+  }
+});
+$("#logout-button").addEventListener("click", async () => {
+  try {
+    await api("/api/logout", { method: "POST" });
+    state.user = null;
+    state.authenticated = false;
+    state.connected = false;
+    state.items = [];
+    state.issueItems = [];
+    state.counted.clear();
+    setConnection(false);
+    $("#app-shell").classList.add("hidden");
+    $("#access-gate").classList.remove("hidden");
+    $("#access-password").value = "";
+    $("#access-email").focus();
+  } catch (error) {
+    showNotice(error.message, "error");
+  }
+});
+$("#close-issue-detail").addEventListener("click", () => $("#issue-detail-dialog").close());
+$("#issue-detail-content").addEventListener("click", async (event) => {
+  const link = event.target.closest("[data-attachment-link]");
+  if (!link) return;
+  event.preventDefault();
+  try {
+    const response = await fetch(link.href, {
+      headers: { "X-Stockcount-Request": "same-origin" },
+    });
+    if (!response.ok) {
+      let data = {};
+      try { data = await response.json(); } catch {}
+      throw new Error(data.error || "Could not download the attachment.");
+    }
+    const objectUrl = URL.createObjectURL(await response.blob());
+    const download = document.createElement("a");
+    download.href = objectUrl;
+    download.download = link.textContent;
+    download.click();
+    URL.revokeObjectURL(objectUrl);
+  } catch (error) {
+    showNotice(error.message, "error");
+  }
+});
 $("#cancel-review-button").addEventListener("click", () => $("#review-dialog").close());
 $("#submit-count-button").addEventListener("click", () => void submitCount());
 $("#finish-button").addEventListener("click", () => {

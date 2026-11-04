@@ -14,10 +14,12 @@
         <span class="brand-mark access-brand" aria-hidden="true">
           <svg viewBox="0 0 32 32" fill="none"><path d="M5 10.5 16 5l11 5.5v12L16 28 5 22.5v-12Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m5.5 10.7 10.5 5.5 10.5-5.5M16 16.5V27" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
         </span>
-        <span class="eyebrow">PRIVATE TEST ENVIRONMENT</span>
-        <h1 id="access-title">Stockroom<span class="heading-period">.</span></h1>
-        <p>Enter the test password to open the Zoho stock-count workspace.</p>
-        <label for="access-password">Test access password</label>
+        <span class="eyebrow">SECURE WORKSPACE</span>
+        <h1 id="access-title">Welcome back<span class="heading-period">.</span></h1>
+        <p>Sign in with your individual Stockroom account.</p>
+        <label for="access-email">Email address</label>
+        <input id="access-email" name="email" type="email" autocomplete="username" required>
+        <label for="access-password">Password</label>
         <input id="access-password" name="password" type="password" autocomplete="current-password" required>
         <p class="access-error hidden" id="access-error" role="alert"></p>
         <button class="primary-button" id="access-submit" type="submit">Continue <span aria-hidden="true">→</span></button>
@@ -34,10 +36,31 @@
 
         <div class="sidebar-label">WORKSPACE</div>
         <nav class="main-nav" aria-label="Main navigation">
-          <a class="nav-link active" href="#count-workspace" aria-current="page">
+          <a class="nav-link active" href="#count-workspace" id="count-link" aria-current="page">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4.75h8a2 2 0 0 1 2 2v12.5H6V6.75a2 2 0 0 1 2-2ZM9 3v3.5m6-3.5v3.5M9 11h6m-6 4h6"/></svg>
             Stock count
             <span class="nav-indicator"></span>
+          </a>
+          <a class="nav-link" href="#issue-view" id="issue-link">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7.5h15v12h-15zM8 7.5V5h8v2.5m-8 5h8m-8 3h5"/></svg>
+            Inventory issue
+            <span class="nav-indicator"></span>
+          </a>
+          <a class="nav-link" href="#issue-history-view" id="issue-history-link">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.25 12a7.75 7.75 0 1 0 2.27-5.48L4.25 9m0-4v4h4m3.75-1v4l2.5 1.5"/></svg>
+            Issue history
+          </a>
+          <a class="nav-link" href="#approvals-view" id="approvals-link">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6m-2 12H5"/></svg>
+            Approvals
+          </a>
+          <a class="nav-link" href="#reports-view" id="reports-link">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19V9m7 10V5m7 14v-7"/></svg>
+            Reports
+          </a>
+          <a class="nav-link hidden" href="#admin-view" id="admin-link">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 19 6v5.5c0 4.2-2.8 7.4-7 9-4.2-1.6-7-4.8-7-9V6l7-2.5Zm-3 8.5 2 2 4-4"/></svg>
+            User access
           </a>
           <a class="nav-link" href="#count-workspace" id="history-link">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.25 12a7.75 7.75 0 1 0 2.27-5.48L4.25 9m0-4v4h4m3.75-1v4l2.5 1.5"/></svg>
@@ -52,8 +75,8 @@
             <div><strong>Count with confidence</strong><p>We check Zoho's latest stock before any adjustment is made.</p></div>
           </div>
           <div class="account-row">
-            <span class="account-avatar">SC</span>
-            <span class="account-meta"><strong>Stock count</strong><small>Private workspace</small></span>
+            <span class="account-avatar" id="account-avatar">SC</span>
+            <span class="account-meta"><strong id="account-name">Stockroom</strong><small id="account-role">Individual account</small></span>
             <span class="secure-mark" title="OAuth tokens stay on this server" aria-label="OAuth tokens stay on this server">
               <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4.25" y="8.5" width="11.5" height="8" rx="1.5"/><path d="M6.75 8.5V6a3.25 3.25 0 0 1 6.5 0v2.5m-3.25 3v2"/></svg>
             </span>
@@ -70,7 +93,9 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4.8 10a7.5 7.5 0 0 1 13-2.7L20 12m-.8 2a7.5 7.5 0 0 1-13 2.7L4 12"/></svg>
             </button>
             <button class="connect-button" id="connect-button" type="button">Connect Zoho</button>
-            <button class="connect-button connected-button hidden" id="disconnect-button" type="button">Disconnect</button>
+            <button class="connect-button connected-button hidden" id="disconnect-button" type="button">Disconnect Zoho</button>
+            <button class="secondary-button" id="password-change-button" type="button">Change password</button>
+            <button class="secondary-button logout-button" id="logout-button" type="button">Sign out</button>
           </div>
         </header>
 
@@ -111,6 +136,7 @@
           </section>
 
           <div id="inventory-workspace" class="hidden">
+            <div id="count-view">
             <section class="stats-grid" aria-label="Inventory overview">
               <article class="stat-card">
                 <div class="stat-icon icon-inventory"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm-8 4.5 8 4.6 8-4.6M12 12v9m-4-16.5 8 4.6"/></svg></div>
@@ -184,6 +210,98 @@
               <div class="action-summary"><span class="summary-check">✓</span><span><strong id="action-summary-title">You're all set.</strong><small id="action-summary-caption">Count any items you’ve physically checked.</small></span></div>
               <button class="primary-button submit-count-button" id="review-button" type="button" disabled>Review count <span aria-hidden="true">→</span></button>
             </div>
+            </div>
+
+            <section class="issue-view hidden" id="issue-view" aria-labelledby="issue-title">
+              <div class="issue-page-heading">
+                <div>
+                  <span class="eyebrow">CONTROLLED STOCK MOVEMENT</span>
+                  <h2 id="issue-title">Issue inventory<span class="heading-period">.</span></h2>
+                  <p>Allocate stock to a team, project, or work order. Zoho verifies availability before posting.</p>
+                </div>
+              </div>
+              <form id="issue-form">
+                <section class="issue-card">
+                  <div class="issue-section-heading"><div><h3>Issue details</h3><p>Choose the source location and record the reason and allocation.</p></div></div>
+                  <div class="issue-form-grid">
+                    <label>Organization<select id="issue-organization-select" required></select></label>
+                    <label>Warehouse / location<select id="issue-location-select" required></select></label>
+                    <label>Issue date<input id="issue-date" type="date" required></label>
+                    <label>Reason<input id="issue-reason" list="issue-reasons" maxlength="100" placeholder="e.g. Internal Consumption" required>
+                      <datalist id="issue-reasons">
+                        <option value="Internal Consumption"></option><option value="Marketing Sample"></option>
+                        <option value="Damaged in Demo"></option><option value="Prototyping"></option>
+                        <option value="Production"></option><option value="Maintenance"></option>
+                      </datalist>
+                    </label>
+                    <label>Department<input id="issue-department" maxlength="100" placeholder="e.g. R&amp;D"></label>
+                    <label>Cost center<input id="issue-cost-center" maxlength="100" placeholder="e.g. CC-120"></label>
+                    <label>Project ID / name<input id="issue-project" maxlength="100" placeholder="Optional"></label>
+                    <label>Work order / job<input id="issue-work-order" maxlength="100" placeholder="Optional"></label>
+                    <label>Requisition / reference<input id="issue-reference" maxlength="100" placeholder="Optional"></label>
+                    <label>Document URL or reference<input id="issue-document" maxlength="300" placeholder="Link or document ID (not an upload)"></label>
+                  </div>
+                </section>
+
+                <section class="issue-card">
+                  <div class="issue-section-heading">
+                    <div><h3>Items to issue</h3><p>Set an expense account per line. For tracked stock, load and select available lots or serials.</p></div>
+                    <button class="secondary-button" id="add-issue-line" type="button">+ Add item</button>
+                  </div>
+                  <div class="issue-lines" id="issue-lines"></div>
+                </section>
+
+                <section class="issue-card">
+                  <div class="issue-section-heading"><div><h3>People &amp; approval record</h3><p>Names are recorded in Zoho, but are not authenticated by this private app.</p></div></div>
+                  <div class="issue-form-grid">
+                    <label>Received by<input id="issue-received-by" maxlength="100" placeholder="Recipient"></label>
+                    <label class="issue-notes-field">Notes<input id="issue-notes" maxlength="500" placeholder="Optional usage or handling notes"></label>
+                  </div>
+                </section>
+                <section class="issue-card">
+                  <div class="issue-section-heading"><div><h3>Supporting documents</h3><p>Private PDF, PNG, JPEG, text, or CSV files; up to 5 files and 7 MB total.</p></div></div>
+                  <div class="issue-form-grid"><label class="issue-notes-field">Requisition, work order, or approval files<input id="issue-attachments" type="file" accept=".pdf,.png,.jpg,.jpeg,.txt,.csv,application/pdf,image/png,image/jpeg,text/plain,text/csv" multiple></label></div>
+                </section>
+                <div class="issue-review-bar">
+                  <p>Submitting creates a request for approval. A storekeeper posts the Zoho adjustment after approval.</p>
+                  <button class="primary-button" id="review-issue-button" type="submit">Review issue <span aria-hidden="true">→</span></button>
+                </div>
+              </form>
+            </section>
+
+            <section class="issue-view hidden" id="issue-history-view" aria-labelledby="issue-history-title">
+              <div class="issue-page-heading"><div><span class="eyebrow">DURABLE TRANSACTION LOG</span><h2 id="issue-history-title">Issue history<span class="heading-period">.</span></h2><p>Requests, decisions, stock movements, and supporting documents.</p></div></div>
+              <div class="issue-card">
+                <div class="issue-section-heading"><div><h3>Inventory issues</h3><p id="issue-history-caption">Loading issue history…</p></div><button class="secondary-button" id="refresh-issues-button" type="button">Refresh</button></div>
+                <div class="table-scroll"><table class="issue-table"><thead><tr><th>DATE</th><th>REFERENCE</th><th>REQUESTED BY</th><th>ALLOCATION</th><th>ITEMS / QTY</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody id="issue-history-body"></tbody></table></div>
+                <div class="issue-empty hidden" id="issue-history-empty">No inventory issues found.</div>
+              </div>
+            </section>
+
+            <section class="issue-view hidden" id="approvals-view" aria-labelledby="approvals-title">
+              <div class="issue-page-heading"><div><span class="eyebrow">ROLE-BASED CONTROL</span><h2 id="approvals-title">Approval queue<span class="heading-period">.</span></h2><p>Approvers decide independently of the requester; storekeepers issue approved stock.</p></div></div>
+              <div class="issue-card"><div class="issue-section-heading"><div><h3>Awaiting approval</h3><p id="approvals-caption">Requests require an approver before stock can be issued.</p></div><button class="secondary-button" id="refresh-approvals-button" type="button">Refresh</button></div><div class="table-scroll"><table class="issue-table"><thead><tr><th>DATE</th><th>REFERENCE</th><th>REQUESTED BY</th><th>ALLOCATION</th><th>ITEMS / QTY</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody id="approvals-body"></tbody></table></div><div class="issue-empty hidden" id="approvals-empty">No requests need approval.</div></div>
+              <div class="issue-card approved-queue-card"><div class="issue-section-heading"><div><h3>Approved, ready to issue</h3><p id="approved-caption">Storekeepers post approved issues to Zoho.</p></div></div><div class="table-scroll"><table class="issue-table"><thead><tr><th>DATE</th><th>REFERENCE</th><th>REQUESTED BY</th><th>ALLOCATION</th><th>ITEMS / QTY</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody id="approved-body"></tbody></table></div><div class="issue-empty hidden" id="approved-empty">No approved issues are waiting to be issued.</div></div>
+            </section>
+
+            <section class="issue-view hidden" id="reports-view" aria-labelledby="reports-title">
+              <div class="issue-page-heading"><div><span class="eyebrow">CONSUMPTION ANALYTICS</span><h2 id="reports-title">Issue reports<span class="heading-period">.</span></h2><p>Issued transactions only; quantities reflect posted Zoho adjustments.</p></div></div>
+              <div class="report-filters"><label>From<input id="report-from" type="date"></label><label>To<input id="report-to" type="date"></label><button class="primary-button" id="load-report-button" type="button">Run report</button></div>
+              <div class="report-summary" id="report-summary"></div>
+              <div class="report-grid">
+                <section class="issue-card"><div class="issue-section-heading"><div><h3>By department</h3></div></div><div class="report-table-wrap" id="report-departments"></div></section>
+                <section class="issue-card"><div class="issue-section-heading"><div><h3>By project</h3></div></div><div class="report-table-wrap" id="report-projects"></div></section>
+                <section class="issue-card"><div class="issue-section-heading"><div><h3>By item</h3></div></div><div class="report-table-wrap" id="report-items"></div></section>
+                <section class="issue-card"><div class="issue-section-heading"><div><h3>By requester</h3></div></div><div class="report-table-wrap" id="report-requesters"></div></section>
+                <section class="issue-card"><div class="issue-section-heading"><div><h3>Monthly trend</h3></div></div><div class="report-table-wrap" id="report-monthly"></div></section>
+              </div>
+            </section>
+
+            <section class="issue-view hidden" id="admin-view" aria-labelledby="admin-title">
+              <div class="issue-page-heading"><div><span class="eyebrow">ACCESS CONTROL</span><h2 id="admin-title">User access<span class="heading-period">.</span></h2><p>Create individual accounts and assign least-privilege roles.</p></div></div>
+              <section class="issue-card"><div class="issue-section-heading"><div><h3>Create an account</h3><p>Share initial passwords securely; users should change them after sign-in.</p></div></div><form class="issue-form-grid" id="create-user-form"><label>Display name<input id="new-user-name" required maxlength="100"></label><label>Email<input id="new-user-email" required type="email" maxlength="254"></label><label>Role<select id="new-user-role"><option value="requester">Requester</option><option value="approver">Approver</option><option value="storekeeper">Storekeeper</option><option value="admin">Admin</option></select></label><label>Temporary password<input id="new-user-password" required type="password" minlength="14" maxlength="128" autocomplete="new-password"></label><button class="primary-button admin-create-button" type="submit">Create account</button></form></section>
+              <section class="issue-card"><div class="issue-section-heading"><div><h3>Accounts</h3><p id="users-caption">Loading users…</p></div><button class="secondary-button" id="refresh-users-button" type="button">Refresh</button></div><div class="table-scroll"><table class="issue-table"><thead><tr><th>NAME</th><th>EMAIL</th><th>ROLE</th><th>STATUS</th><th>ACCESS</th></tr></thead><tbody id="users-body"></tbody></table></div></section>
+            </section>
           </div>
           <footer class="page-footer"><span>Stockroom <span class="footer-dot">·</span> Accurate counts, calmer days.</span><span class="footer-security"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4.25" y="8.5" width="11.5" height="8" rx="1.5"/><path d="M6.75 8.5V6a3.25 3.25 0 0 1 6.5 0v2.5"/></svg> Secure connection to Zoho Inventory</span></footer>
         </section>
@@ -209,6 +327,20 @@
       <div class="review-warning"><span>i</span><p>This creates a quantity adjustment for the selected warehouse and uses each item's configured purchase/COGS account as the adjustment offset. Zoho uses the item's inventory asset account for the balancing entry. No separate journal is created.</p></div>
       <div class="dialog-actions"><button class="secondary-button" id="cancel-review-button" type="button">Back to count</button><button class="primary-button" id="submit-count-button" type="button">Create adjustment <span aria-hidden="true">→</span></button></div>
     </dialog>
+    <dialog class="review-dialog" id="issue-review-dialog" aria-labelledby="issue-review-title">
+      <form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Close issue review">×</button></form>
+      <div class="dialog-heading">
+        <span class="dialog-kicker">CONFIRM STOCK MOVEMENT</span>
+        <h2 id="issue-review-title">Review inventory issue<span class="heading-period">.</span></h2>
+        <p id="issue-review-summary"></p>
+      </div>
+      <div class="review-warehouse"><span>WAREHOUSE</span><strong id="issue-review-warehouse">—</strong></div>
+      <div class="issue-review-lines" id="issue-review-lines"></div>
+      <div class="review-warning"><span>i</span><p>This submits the request for independent approval. Stock is not deducted until a storekeeper issues it in Zoho.</p></div>
+      <div class="dialog-actions"><button class="secondary-button" id="cancel-issue-review" type="button">Back to issue</button><button class="primary-button" id="submit-issue-button" type="button">Submit for approval <span aria-hidden="true">→</span></button></div>
+    </dialog>
+    <dialog class="results-dialog" id="issue-detail-dialog" aria-labelledby="issue-detail-title"><form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Close issue details">×</button></form><span class="dialog-kicker">ISSUE AUDIT RECORD</span><h2 id="issue-detail-title">Issue details<span class="heading-period">.</span></h2><div id="issue-detail-content"></div><div class="dialog-actions"><button class="primary-button" id="close-issue-detail" type="button">Done</button></div></dialog>
+    <dialog class="review-dialog" id="password-dialog" aria-labelledby="password-title"><form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Close password form">×</button></form><div class="dialog-heading"><span class="dialog-kicker">ACCOUNT SECURITY</span><h2 id="password-title">Change password<span class="heading-period">.</span></h2><p>Changing your password signs out all active sessions.</p></div><form id="password-form" class="password-form"><label>Current password<input id="current-password" type="password" autocomplete="current-password" required></label><label>New password (at least 14 characters)<input id="new-password" type="password" minlength="14" maxlength="128" autocomplete="new-password" required></label><div class="dialog-actions"><button class="secondary-button" id="cancel-password-button" type="button">Cancel</button><button class="primary-button" type="submit">Update password</button></div></form></dialog>
     <dialog class="success-dialog" id="success-dialog" aria-labelledby="success-title">
       <div class="success-art" aria-hidden="true"><span>✓</span></div>
       <span class="dialog-kicker">COUNT COMPLETE</span>
