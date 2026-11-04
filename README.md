@@ -19,7 +19,7 @@ A small web app for counting physical inventory and creating quantity adjustment
 6. Set `ZOHO_CLIENT_ID` and `ZOHO_CLIENT_SECRET`. Set `ZOHO_ACCOUNTS_URL` and `ZOHO_API_DOMAIN` to the matching Zoho data center. For example, an EU account uses `https://accounts.zoho.eu` and `https://www.zohoapis.eu`.
 7. Run `npm ci`, then `npm start`. Sign in at [http://localhost:3000](http://localhost:3000), then connect your Zoho account.
 
-The OAuth flow requests read access to Inventory items and settings, read access to the Zoho Books chart of accounts, and permission to create inventory adjustments. A Zoho user must approve access in Zoho. If the requested permissions change, disconnect and reconnect Zoho to grant the updated access.
+The OAuth flow requests read access to Inventory items and settings, read access to Zoho Books settings and accountants (the chart-of-accounts API requires `ZohoBooks.accountants.READ`), and permission to create inventory adjustments. A Zoho user must approve access in Zoho. If the requested permissions change, disconnect and reconnect Zoho to grant the updated access.
 
 Neon connection URLs enable TLS through their `sslmode` parameter. The app preserves SSL options from the URL; for a hosted PostgreSQL service whose URL does not specify SSL, set `DATABASE_SSL=true`. Certificate verification remains enabled unless `DATABASE_SSL_REJECT_UNAUTHORIZED=false` is explicitly configured.
 
@@ -37,7 +37,7 @@ Each request requires one separate approver before a storekeeper (or admin) can 
 
 Issues, workflow status, approver assignments, actor/time-stamped audit events, and attachments are stored in PostgreSQL. Startup applies migration-safe schema updates to existing databases. Uploaded documents are private database records (PDF, PNG, JPEG, TXT, or CSV; up to five files and 7 MB total per issue). Admins can enable or disable stock count, inventory issue, issue history, approvals, and reports per role. Both the navigation and corresponding API routes enforce those settings; admins retain access to all sections. Consumption reports summarize posted issues by department, project, item, requester, and month.
 
-If Zoho denies the chart-of-accounts request, the app reports the Zoho Books endpoint and response code. Confirm that Zoho Books is enabled for the selected organization and that the connected Zoho user can access it. Reconnect Zoho after confirming the Books settings permission so the stored refresh token reflects the current consent.
+If Zoho denies the chart-of-accounts request, the app reports the Zoho Books endpoint and response code. Confirm that Zoho Books is enabled for the selected organization and that the connected Zoho user can access it. The chart-of-accounts endpoint requires the `ZohoBooks.accountants.READ` OAuth scope. Disconnect and reconnect Zoho after deploying a scope change so the stored refresh token reflects the updated consent.
 
 If a Zoho posting result is uncertain, the request is locked to prevent an accidental duplicate stock deduction. An admin must verify in Zoho that no adjustment was created before using **Confirm no Zoho post & unlock**. Keep regular encrypted PostgreSQL backups; database backups and the `TOKEN_ENCRYPTION_KEY` must be protected together.
 

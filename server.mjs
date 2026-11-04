@@ -44,6 +44,7 @@ const scopes = [
   "ZohoInventory.settings.READ",
   "ZohoInventory.inventoryadjustments.CREATE",
   "ZohoBooks.settings.READ",
+  "ZohoBooks.accountants.READ",
 ].join(",");
 const sectionNames = {
   stockCount: "Stock count",
