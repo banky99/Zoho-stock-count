@@ -2,6 +2,29 @@ import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 
 const userColumns = "id, email, display_name, role, active, created_at";
+const defaultSectionAccess = {
+  requester: {
+    stockCount: false,
+    inventoryIssue: true,
+    issueHistory: true,
+    approvals: false,
+    reports: false,
+  },
+  approver: {
+    stockCount: false,
+    inventoryIssue: false,
+    issueHistory: true,
+    approvals: true,
+    reports: true,
+  },
+  storekeeper: {
+    stockCount: true,
+    inventoryIssue: true,
+    issueHistory: true,
+    approvals: true,
+    reports: true,
+  },
+};
 
 export class PersistenceError extends Error {
   constructor(statusCode, message) {
@@ -57,6 +80,7 @@ export class Persistence {
         metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
         status TEXT NOT NULL CHECK (status IN ('pending_approval', 'approved', 'rejected', 'posting', 'posting_failed', 'issued')),
         created_by TEXT NOT NULL REFERENCES app_users(id),
+        assigned_approver_id TEXT REFERENCES app_users(id),
         approved_by TEXT REFERENCES app_users(id),
         rejected_by TEXT REFERENCES app_users(id),
         issued_by TEXT REFERENCES app_users(id),
@@ -66,6 +90,10 @@ export class Persistence {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE inventory_issues
+        ADD COLUMN IF NOT EXISTS assigned_approver_id TEXT REFERENCES app_users(id);
+      CREATE INDEX IF NOT EXISTS inventory_issues_assigned_approver_idx
+        ON inventory_issues(assigned_approver_id, status, created_at DESC);
       CREATE INDEX IF NOT EXISTS inventory_issues_status_date_idx ON inventory_issues(status, created_at DESC);
       CREATE INDEX IF NOT EXISTS inventory_issues_creator_date_idx ON inventory_issues(created_by, created_at DESC);
       CREATE TABLE IF NOT EXISTS inventory_issue_lines (
@@ -101,8 +129,121 @@ export class Persistence {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
       CREATE INDEX IF NOT EXISTS inventory_issue_attachments_issue_idx ON inventory_issue_attachments(issue_id);
+      CREATE TABLE IF NOT EXISTS app_role_section_access (
+        role TEXT PRIMARY KEY CHECK (role IN ('requester', 'approver', 'storekeeper')),
+        settings JSONB NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS approval_routing_rules (
+        id TEXT PRIMARY KEY,
+        match_type TEXT NOT NULL CHECK (match_type IN ('department', 'cost_center')),
+        match_value TEXT NOT NULL,
+        approver_id TEXT NOT NULL REFERENCES app_users(id),
+        updated_by TEXT NOT NULL REFERENCES app_users(id),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS approval_routing_rules_match_idx
+        ON approval_routing_rules(match_type, lower(match_value));
     `);
+    for (const [role, settings] of Object.entries(defaultSectionAccess)) {
+      await this.pool.query(
+        `INSERT INTO app_role_section_access (role, settings) VALUES ($1, $2)
+         ON CONFLICT (role) DO NOTHING`,
+        [role, JSON.stringify(settings)],
+      );
+    }
     await this.pool.query("DELETE FROM app_sessions WHERE expires_at <= NOW()");
+  }
+
+  async getRoleSectionAccess(role) {
+    if (role === "admin") {
+      return Object.fromEntries(
+        Object.keys(defaultSectionAccess.requester).map((section) => [section, true]),
+      );
+    }
+    const { rows } = await this.pool.query(
+      "SELECT settings FROM app_role_section_access WHERE role = $1",
+      [role],
+    );
+    return { ...defaultSectionAccess[role], ...(rows[0]?.settings || {}) };
+  }
+
+  async saveRoleSectionAccess(settingsByRole) {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      for (const [role, settings] of Object.entries(settingsByRole)) {
+        await client.query(
+          `INSERT INTO app_role_section_access (role, settings) VALUES ($1, $2)
+           ON CONFLICT (role) DO UPDATE SET settings = EXCLUDED.settings`,
+          [role, JSON.stringify(settings)],
+        );
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async listApprovalRoutingRules() {
+    const { rows } = await this.pool.query(
+      `SELECT r.id, r.match_type, r.match_value, r.approver_id,
+              u.display_name AS approver_name, u.email AS approver_email,
+              u.role AS approver_role, u.active AS approver_active
+       FROM approval_routing_rules r
+       JOIN app_users u ON u.id = r.approver_id
+       ORDER BY r.match_type, lower(r.match_value)`,
+    );
+    return rows;
+  }
+
+  async saveApprovalRoutingRule({ id, matchType, matchValue, approverId, updatedBy }) {
+    const ruleId = id || randomUUID();
+    const { rows } = await this.pool.query(
+      `INSERT INTO approval_routing_rules (id, match_type, match_value, approver_id, updated_by)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (match_type, lower(match_value))
+       DO UPDATE SET approver_id = EXCLUDED.approver_id, updated_by = EXCLUDED.updated_by,
+                     updated_at = NOW()
+       RETURNING id, match_type, match_value, approver_id`,
+      [ruleId, matchType, matchValue, approverId, updatedBy],
+    );
+    return rows[0];
+  }
+
+  async deleteApprovalRoutingRule(id) {
+    const { rowCount } = await this.pool.query(
+      "DELETE FROM approval_routing_rules WHERE id = $1",
+      [id],
+    );
+    return rowCount > 0;
+  }
+
+  async resolveIssueApprover(metadata, requesterId) {
+    const values = [requesterId];
+    const conditions = [];
+    if (metadata.costCenter) {
+      values.push(metadata.costCenter.trim().toLocaleLowerCase());
+      conditions.push(`(r.match_type = 'cost_center' AND lower(trim(r.match_value)) = $${values.length})`);
+    }
+    if (metadata.department) {
+      values.push(metadata.department.trim().toLocaleLowerCase());
+      conditions.push(`(r.match_type = 'department' AND lower(trim(r.match_value)) = $${values.length})`);
+    }
+    if (!conditions.length) return null;
+    const { rows } = await this.pool.query(
+      `SELECT r.approver_id
+       FROM approval_routing_rules r
+       JOIN app_users u ON u.id = r.approver_id
+       WHERE u.active = TRUE AND u.role = 'approver' AND u.id <> $1
+         AND (${conditions.join(" OR ")})
+       ORDER BY CASE r.match_type WHEN 'cost_center' THEN 0 ELSE 1 END
+       LIMIT 1`,
+      values,
+    );
+    return rows[0]?.approver_id || null;
   }
 
   async userCount() {
@@ -234,15 +375,16 @@ export class Persistence {
     );
   }
 
-  async createIssue(issue, actorId, attachments) {
+  async createIssue(issue, actorId, attachments, assignedApproverId = null) {
     const client = await this.pool.connect();
     const issueId = randomUUID();
     try {
       await client.query("BEGIN");
       await client.query(
         `INSERT INTO inventory_issues
-         (id, organization_id, location_id, issue_date, reason, reference_number, metadata, status, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending_approval', $8)`,
+         (id, organization_id, location_id, issue_date, reason, reference_number, metadata,
+          status, created_by, assigned_approver_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending_approval', $8, $9)`,
         [
           issueId,
           issue.organizationId,
@@ -252,6 +394,7 @@ export class Persistence {
           issue.metadata.referenceNumber,
           JSON.stringify(issue.metadata),
           actorId,
+          assignedApproverId,
         ],
       );
       for (const line of issue.lines) {
@@ -293,6 +436,7 @@ export class Persistence {
       await this.addEvent(client, issueId, actorId, "submitted", {
         lineCount: issue.lines.length,
         attachmentCount: attachments.length,
+        assignedApproverId,
       });
       await client.query("COMMIT");
       return issueId;
@@ -319,19 +463,31 @@ export class Persistence {
     const { rows } = await this.pool.query(
       `SELECT i.id, i.created_by, i.organization_id, i.location_id, i.issue_date, i.reason,
               i.reference_number, i.metadata, i.status, i.external_adjustment_id,
-              i.rejection_reason, i.posting_error, i.created_at, i.updated_at,
+              i.rejection_reason, i.posting_error, i.assigned_approver_id,
+              i.created_at, i.updated_at,
               requester.display_name AS requested_by,
               approver.display_name AS approved_by,
+              assigned_approver.display_name AS assigned_approver,
               issuer.display_name AS issued_by,
+              CASE
+                WHEN i.status = 'pending_approval' THEN COALESCE(assigned_approver.display_name, 'Approver queue')
+                WHEN i.status = 'approved' THEN 'Storekeeper queue'
+                WHEN i.status = 'posting' THEN COALESCE(issuer.display_name, 'Storekeeper queue')
+                WHEN i.status = 'posting_failed' THEN 'Admin review queue'
+                WHEN i.status = 'issued' THEN COALESCE(issuer.display_name, 'Completed')
+                ELSE 'Completed'
+              END AS current_owner,
               COUNT(l.id)::int AS line_count,
               COALESCE(SUM(l.quantity), 0)::float AS total_quantity
        FROM inventory_issues i
        JOIN app_users requester ON requester.id = i.created_by
        LEFT JOIN app_users approver ON approver.id = i.approved_by
+       LEFT JOIN app_users assigned_approver ON assigned_approver.id = i.assigned_approver_id
        LEFT JOIN app_users issuer ON issuer.id = i.issued_by
        LEFT JOIN inventory_issue_lines l ON l.issue_id = i.id
        ${filters.length ? `WHERE ${filters.join(" AND ")}` : ""}
-       GROUP BY i.id, requester.display_name, approver.display_name, issuer.display_name
+       GROUP BY i.id, requester.display_name, approver.display_name,
+                assigned_approver.display_name, issuer.display_name
        ORDER BY i.created_at DESC
        LIMIT $${values.length - 1} OFFSET $${values.length}`,
       values,
@@ -346,11 +502,21 @@ export class Persistence {
     const { rows } = await this.pool.query(
       `SELECT i.*, requester.display_name AS requested_by,
               approver.display_name AS approved_by,
-              rejecter.display_name AS rejected_by,
-              issuer.display_name AS issued_by
-       FROM inventory_issues i
-       JOIN app_users requester ON requester.id = i.created_by
-       LEFT JOIN app_users approver ON approver.id = i.approved_by
+             assigned_approver.display_name AS assigned_approver,
+             rejecter.display_name AS rejected_by,
+             issuer.display_name AS issued_by,
+             CASE
+               WHEN i.status = 'pending_approval' THEN COALESCE(assigned_approver.display_name, 'Approver queue')
+               WHEN i.status = 'approved' THEN 'Storekeeper queue'
+               WHEN i.status = 'posting' THEN COALESCE(issuer.display_name, 'Storekeeper queue')
+               WHEN i.status = 'posting_failed' THEN 'Admin review queue'
+               WHEN i.status = 'issued' THEN COALESCE(issuer.display_name, 'Completed')
+               ELSE 'Completed'
+             END AS current_owner
+      FROM inventory_issues i
+      JOIN app_users requester ON requester.id = i.created_by
+      LEFT JOIN app_users approver ON approver.id = i.approved_by
+      LEFT JOIN app_users assigned_approver ON assigned_approver.id = i.assigned_approver_id
        LEFT JOIN app_users rejecter ON rejecter.id = i.rejected_by
        LEFT JOIN app_users issuer ON issuer.id = i.issued_by
        WHERE i.id = $1 ${scope}`,
@@ -398,7 +564,7 @@ export class Persistence {
     try {
       await client.query("BEGIN");
       const { rows } = await client.query(
-        "SELECT id, status, created_by FROM inventory_issues WHERE id = $1 FOR UPDATE",
+        "SELECT id, status, created_by, assigned_approver_id FROM inventory_issues WHERE id = $1 FOR UPDATE",
         [issueId],
       );
       const issue = rows[0];
@@ -415,6 +581,13 @@ export class Persistence {
         }
         if (issue.created_by === actor.id) {
           throw new PersistenceError(403, "You cannot approve or reject your own issue.");
+        }
+        if (
+          actor.role === "approver" &&
+          issue.assigned_approver_id &&
+          issue.assigned_approver_id !== actor.id
+        ) {
+          throw new PersistenceError(403, "This request is assigned to another approver.");
         }
         const nextStatus = action === "approve" ? "approved" : "rejected";
         await client.query(

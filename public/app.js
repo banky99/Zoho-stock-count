@@ -10,6 +10,8 @@ const state = {
   authenticated: false,
   connected: false,
   user: null,
+  sections: {},
+  adminUsers: [],
   organizations: [],
   locations: [],
   items: [],
@@ -37,6 +39,38 @@ function escapeHtml(value) {
     '"': "&quot;",
     "'": "&#39;",
   })[character]);
+}
+
+async function loadIssueItemStock(row, itemId, locationId) {
+  const display = row.querySelector("[data-item-stock]");
+  if (!itemId || !locationId) {
+    display.textContent = itemId ? "Select a warehouse to check stock." : "Choose an item and warehouse.";
+    return;
+  }
+  display.textContent = "Checking warehouse stock…";
+  const query = new URLSearchParams({
+    organization_id: $("#issue-organization-select").value,
+    item_id: itemId,
+    location_id: locationId,
+  });
+  try {
+    const data = await api(`/api/item-stock?${query}`);
+    if (
+      row.querySelector("[data-issue-item]").value !== itemId ||
+      $("#issue-location-select").value !== locationId
+    ) return;
+    display.textContent = data.quantity === null
+      ? "Zoho did not provide stock for this warehouse."
+      : `${formatNumber(data.quantity)} ${data.unit || "units"} available`;
+  } catch (error) {
+    if (
+      row.querySelector("[data-issue-item]").value === itemId &&
+      $("#issue-location-select").value === locationId
+    ) {
+      display.textContent = "Could not load warehouse stock.";
+      showNotice(`Could not load warehouse stock: ${error.message}`, "error");
+    }
+  }
 }
 
 function today() {
@@ -118,9 +152,11 @@ function setConnection(connected) {
     $("#account-role").textContent = state.user.role;
     $("#account-avatar").textContent = state.user.displayName.slice(0, 2).toUpperCase();
     $("#admin-link").classList.toggle("hidden", state.user.role !== "admin");
-    $("#count-link").classList.toggle("hidden", !["admin", "storekeeper"].includes(state.user.role));
-    $("#approvals-link").classList.toggle("hidden", !["admin", "approver", "storekeeper"].includes(state.user.role));
-    $("#reports-link").classList.toggle("hidden", !["admin", "approver", "storekeeper"].includes(state.user.role));
+    $("#count-link").classList.toggle("hidden", !state.sections.stockCount);
+    $("#issue-link").classList.toggle("hidden", !state.sections.inventoryIssue);
+    $("#issue-history-link").classList.toggle("hidden", !state.sections.issueHistory);
+    $("#approvals-link").classList.toggle("hidden", !state.sections.approvals);
+    $("#reports-link").classList.toggle("hidden", !state.sections.reports);
   } else {
     $("#count-link").classList.add("hidden");
     $("#approvals-link").classList.add("hidden");
@@ -138,6 +174,22 @@ function showWorkspace(workspace) {
     reports: ["reports-view", "reports-link", "Issue reports"],
     admin: ["admin-view", "admin-link", "User access"],
   };
+  const sectionForWorkspace = {
+    count: "stockCount",
+    issue: "inventoryIssue",
+    history: "issueHistory",
+    approvals: "approvals",
+    reports: "reports",
+  };
+  const section = sectionForWorkspace[workspace];
+  if (
+    workspace !== "admin" &&
+    state.user?.role !== "admin" &&
+    !state.sections[section]
+  ) {
+    showNotice("This section is disabled for your role. Contact an administrator.", "warning");
+    return false;
+  }
   const [activeView, activeLink, title] = views[workspace] || views.count;
   for (const [viewId] of Object.values(views)) {
     $(`#${viewId}`).classList.toggle("hidden", viewId !== activeView);
@@ -154,6 +206,16 @@ function showWorkspace(workspace) {
     : workspace === "count"
       ? "Make your shelves match your system. Count what's there, we'll handle the rest."
       : "Review persistent inventory issue records, approvals, audit events, and consumption.";
+  return true;
+}
+
+function defaultWorkspace() {
+  if (state.user?.role === "admin" || state.sections.stockCount) return "count";
+  if (state.sections.inventoryIssue) return "issue";
+  if (state.sections.approvals) return "approvals";
+  if (state.sections.issueHistory) return "history";
+  if (state.sections.reports) return "reports";
+  return "";
 }
 
 function issueItemLabel(item) {
@@ -215,6 +277,7 @@ function addIssueLine() {
     <button class="secondary-button remove-issue-line" type="button" data-remove-issue-line aria-label="Remove item line">×</button>
   </div>
   <div class="issue-line-details">
+    <label>Warehouse on hand<small data-item-stock>Choose an item and warehouse.</small></label>
     <label>Expense account<select data-expense-account></select><small data-expense-account-default></small></label>
     <label>Lot / batch<select class="tracking-select" data-batch-select><option value="">Not batch allocated</option></select><span class="tracking-actions"><button class="secondary-button" type="button" data-load-tracking="batches">Load lots</button></span></label>
     <label>Serial numbers<select class="tracking-select" data-serial-select multiple aria-label="Select issued serial numbers"><option disabled>Load serial numbers first</option></select><span class="tracking-actions"><button class="secondary-button" type="button" data-load-tracking="serial-numbers">Load serials</button></span></label>
@@ -750,6 +813,7 @@ async function initialize() {
     $("#access-gate").classList.add("hidden");
     $("#app-shell").classList.remove("hidden");
     state.user = status.user;
+    state.sections = status.sections || {};
     state.configured = status.configured;
     $("#connect-button").disabled = !status.configured;
     $("#setup-connect-button").disabled = !status.configured;
@@ -758,28 +822,46 @@ async function initialize() {
       : "Add your OAuth credentials to .env, then restart the app.";
     if (status.connected) {
       setConnection(true);
-      await loadOrganizations();
+      if (state.sections.stockCount || state.sections.inventoryIssue || state.user.role === "admin") {
+        await loadOrganizations();
+      }
     } else {
       setConnection(false);
     }
-    if (location.hash === "#issue-history-view") {
-      showWorkspace("history");
-      await loadIssues();
-    } else if (location.hash === "#approvals-view" && !$("#approvals-link").classList.contains("hidden")) {
-      showWorkspace("approvals");
-      await loadApprovals();
-    } else if (location.hash === "#reports-view" && !$("#reports-link").classList.contains("hidden")) {
-      showWorkspace("reports");
-      setReportDates();
-      await loadReport();
-    } else if (location.hash === "#admin-view" && state.user.role === "admin") {
-      showWorkspace("admin");
-      await loadUsers();
-    } else if (state.user.role === "requester") {
-      showWorkspace("issue");
-      if (status.connected) await prepareIssueForm();
-    } else {
-      showWorkspace("count");
+    const hashWorkspaces = {
+      "#count-workspace": "count",
+      "#issue-view": "issue",
+      "#issue-history-view": "history",
+      "#approvals-view": "approvals",
+      "#reports-view": "reports",
+      "#admin-view": "admin",
+    };
+    const requestedWorkspace = hashWorkspaces[location.hash];
+    const workspace = requestedWorkspace &&
+      (requestedWorkspace === "admin"
+        ? state.user.role === "admin"
+        : state.user.role === "admin" || state.sections[({
+          count: "stockCount",
+          issue: "inventoryIssue",
+          history: "issueHistory",
+          approvals: "approvals",
+          reports: "reports",
+        })[requestedWorkspace]])
+      ? requestedWorkspace
+      : defaultWorkspace();
+    if (!workspace) {
+      showNotice("No app sections are enabled for your role. Contact an administrator.", "warning");
+    } else if (showWorkspace(workspace)) {
+      if (workspace === "history") await loadIssues();
+      else if (workspace === "approvals") await loadApprovals();
+      else if (workspace === "reports") {
+        setReportDates();
+        await loadReport();
+      } else if (workspace === "admin") {
+        await Promise.all([loadUsers(), loadAdminControls()]);
+      } else if (workspace === "issue" && status.connected) {
+        await prepareIssueForm();
+      }
     }
   } catch (error) {
     setConnection(false);
@@ -965,6 +1047,10 @@ function formatIssueDate(value) {
 
 function renderIssueRows(bodyId, emptyId, issues) {
   const body = $(`#${bodyId}`);
+  const canApprove = state.user.role === "admin" ||
+    (state.user.role === "approver" && state.sections.approvals);
+  const canIssue = state.user.role === "admin" ||
+    (state.user.role === "storekeeper" && state.sections.inventoryIssue);
   body.innerHTML = issues.map((issue) => {
     const allocation = [
       issue.metadata?.department,
@@ -972,12 +1058,13 @@ function renderIssueRows(bodyId, emptyId, issues) {
       issue.metadata?.workOrder,
     ].filter(Boolean).join(" · ") || "—";
     const actions = [`<button class="table-action" type="button" data-issue-action="view" data-issue-id="${escapeHtml(issue.id)}">View</button>`];
-    if (issue.status === "pending_approval" && ["admin", "approver"].includes(state.user.role) &&
-        issue.created_by !== state.user.id) {
+    if (issue.status === "pending_approval" && canApprove &&
+        issue.created_by !== state.user.id &&
+        (!issue.assigned_approver_id || issue.assigned_approver_id === state.user.id)) {
       actions.push(`<button class="table-action" type="button" data-issue-action="approve" data-issue-id="${escapeHtml(issue.id)}">Approve</button>`);
       actions.push(`<button class="table-action table-action-danger" type="button" data-issue-action="reject" data-issue-id="${escapeHtml(issue.id)}">Reject</button>`);
     }
-    if (issue.status === "approved" && ["admin", "storekeeper"].includes(state.user.role)) {
+    if (issue.status === "approved" && canIssue) {
       actions.push(`<button class="table-action" type="button" data-issue-action="issue" data-issue-id="${escapeHtml(issue.id)}">Issue stock</button>`);
     }
     if (["posting", "posting_failed"].includes(issue.status) && state.user.role === "admin") {
@@ -988,6 +1075,7 @@ function renderIssueRows(bodyId, emptyId, issues) {
       <td>${escapeHtml(issue.reference_number || issue.id.slice(0, 8))}</td>
       <td>${escapeHtml(issue.requested_by || "—")}</td>
       <td>${escapeHtml(allocation)}</td>
+      <td>${escapeHtml(issue.current_owner || "—")}</td>
       <td>${formatNumber(Number(issue.line_count) || 0)} lines · ${formatNumber(Number(issue.total_quantity) || 0)} units</td>
       <td><span class="issue-status status-${escapeHtml(issue.status)}">${escapeHtml(issue.status.replaceAll("_", " "))}</span></td>
       <td><div class="issue-row-actions">${actions.join("")}</div></td>
@@ -997,6 +1085,7 @@ function renderIssueRows(bodyId, emptyId, issues) {
 }
 
 async function loadIssueHistory() {
+  if (!state.sections.issueHistory && state.user.role !== "admin") return;
   const data = await api("/api/issues?limit=100");
   state.issues = data.issues;
   renderIssueRows("issue-history-body", "issue-history-empty", state.issues);
@@ -1005,6 +1094,7 @@ async function loadIssueHistory() {
 }
 
 async function loadApprovals() {
+  if (!state.sections.approvals && state.user.role !== "admin") return;
   const [pending, approved] = await Promise.all([
     api("/api/issues?status=pending_approval&limit=100"),
     api("/api/issues?status=approved&limit=100"),
@@ -1018,8 +1108,10 @@ async function loadApprovals() {
 }
 
 async function loadIssues() {
-  await loadIssueHistory();
-  if (!$("#approvals-link").classList.contains("hidden")) await loadApprovals();
+  await Promise.all([
+    loadIssueHistory(),
+    loadApprovals(),
+  ]);
 }
 
 function renderReportTable(containerId, rows, nameKey, quantityLabel = "Quantity") {
@@ -1062,6 +1154,7 @@ async function loadReport() {
 
 async function loadUsers() {
   const { users } = await api("/api/admin/users");
+  state.adminUsers = users;
   $("#users-caption").textContent = `${users.length} account${users.length === 1 ? "" : "s"}`;
   $("#users-body").innerHTML = users.map((user) => {
     const isSelf = user.id === state.user.id;
@@ -1075,6 +1168,40 @@ async function loadUsers() {
       <td>${isSelf ? "Current account" : `<input data-user-password type="password" minlength="14" maxlength="128" placeholder="Optional reset" aria-label="New password for ${escapeHtml(user.email)}"><button class="table-action" type="button" data-save-user>Save</button>`}</td>
     </tr>`;
   }).join("");
+  renderRoutingApproverOptions();
+}
+
+function renderRoutingApproverOptions() {
+  const select = $("#routing-approver");
+  const currentValue = select.value;
+  const approvers = state.adminUsers.filter(
+    (user) => user.role === "approver" && user.active,
+  );
+  select.innerHTML = '<option value="">Choose approver</option>' + approvers
+    .map((user) => `<option value="${escapeHtml(user.id)}">${escapeHtml(user.display_name)} · ${escapeHtml(user.email)}</option>`)
+    .join("");
+  if (approvers.some((user) => user.id === currentValue)) select.value = currentValue;
+}
+
+async function loadAdminControls() {
+  const [access, routing] = await Promise.all([
+    api("/api/admin/section-access"),
+    api("/api/admin/approval-routing"),
+  ]);
+  const roles = ["requester", "approver", "storekeeper"];
+  const sections = Object.entries(access.sections);
+  $("#section-access-head").innerHTML =
+    `<tr><th>ROLE</th>${sections.map(([, label]) => `<th>${escapeHtml(label)}</th>`).join("")}</tr>`;
+  $("#section-access-body").innerHTML = roles.map((role) =>
+    `<tr><th>${escapeHtml(role)}</th>${sections.map(([key]) =>
+      `<td><input type="checkbox" data-section-role="${role}" data-section-key="${key}" aria-label="${escapeHtml(role)}: ${escapeHtml(access.sections[key])}" ${access.settings[role][key] ? "checked" : ""}></td>`,
+    ).join("")}</tr>`,
+  ).join("");
+  renderRoutingApproverOptions();
+  $("#routing-rules-body").innerHTML = routing.rules.map((rule) =>
+    `<tr><td>${escapeHtml(rule.match_type === "cost_center" ? "Cost center" : "Department")}</td><td>${escapeHtml(rule.match_value)}</td><td>${escapeHtml(rule.approver_name)}${rule.approver_active ? "" : " (inactive)"}</td><td><button class="table-action table-action-danger" type="button" data-delete-routing="${escapeHtml(rule.id)}">Remove</button></td></tr>`,
+  ).join("");
+  $("#routing-rules-empty").classList.toggle("hidden", routing.rules.length > 0);
 }
 
 async function showIssueDetails(issueId) {
@@ -1083,6 +1210,8 @@ async function showIssueDetails(issueId) {
   const details = [
     ["Status", issue.status.replaceAll("_", " ")],
     ["Requested by", issue.requested_by],
+    ["Current owner", issue.current_owner],
+    ["Assigned approver", issue.assigned_approver],
     ["Approved by", issue.approved_by],
     ["Issued by", issue.issued_by],
     ["Department / cost center", [metadata.department, metadata.costCenter].filter(Boolean).join(" / ")],
@@ -1227,6 +1356,11 @@ $("#issue-location-select").addEventListener("change", () => {
   $("#issue-lines").querySelectorAll(".issue-line").forEach((row) => {
     row.querySelector("[data-batch-select]").innerHTML = '<option value="">Not batch allocated</option>';
     row.querySelector("[data-serial-select]").innerHTML = '<option disabled>Load serial numbers first</option>';
+    void loadIssueItemStock(
+      row,
+      row.querySelector("[data-issue-item]").value,
+      $("#issue-location-select").value,
+    );
   });
   renderItems();
 });
@@ -1281,6 +1415,7 @@ $("#issue-lines").addEventListener("click", (event) => {
     row.querySelector("[data-issue-item]").value = String(item.item_id);
     closeIssueItemOptions(input);
     updateIssueAccount(row, String(item.item_id));
+    void loadIssueItemStock(row, String(item.item_id), $("#issue-location-select").value);
     row.querySelector("[data-batch-select]").innerHTML = '<option value="">Not batch allocated</option>';
     row.querySelector("[data-serial-select]").innerHTML = '<option disabled>Load serial numbers first</option>';
     return;
@@ -1315,6 +1450,7 @@ $("#issue-lines").addEventListener("input", (event) => {
     delete input.dataset.selectedLabel;
     input.setCustomValidity("Choose an item from the matching suggestions.");
     updateIssueAccount(row, "");
+    row.querySelector("[data-item-stock]").textContent = "Choose an item and warehouse.";
     row.querySelector("[data-batch-select]").innerHTML = '<option value="">Not batch allocated</option>';
     row.querySelector("[data-serial-select]").innerHTML = '<option disabled>Load serial numbers first</option>';
   }
@@ -1374,7 +1510,60 @@ $("#reports-link").addEventListener("click", (event) => {
 $("#admin-link").addEventListener("click", (event) => {
   event.preventDefault();
   showWorkspace("admin");
-  void loadUsers().catch((error) => showNotice(error.message, "error"));
+  void Promise.all([loadUsers(), loadAdminControls()]).catch((error) => showNotice(error.message, "error"));
+});
+$("#section-access-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const settings = {};
+  for (const role of ["requester", "approver", "storekeeper"]) {
+    settings[role] = {};
+    for (const input of $("#section-access-body").querySelectorAll(`[data-section-role="${role}"]`)) {
+      settings[role][input.dataset.sectionKey] = input.checked;
+    }
+  }
+  try {
+    await api("/api/admin/section-access", {
+      method: "PUT",
+      body: JSON.stringify({ settings }),
+    });
+    showNotice("Role section access saved. Changes apply to the next page or API request.");
+  } catch (error) {
+    showNotice(error.message, "error");
+  }
+});
+$("#routing-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await api("/api/admin/approval-routing", {
+      method: "POST",
+      body: JSON.stringify({
+        matchType: $("#routing-type").value,
+        matchValue: $("#routing-value").value.trim(),
+        approverId: $("#routing-approver").value,
+      }),
+    });
+    $("#routing-value").value = "";
+    $("#routing-approver").value = "";
+    await loadAdminControls();
+    showNotice("Approval routing saved.");
+  } catch (error) {
+    showNotice(error.message, "error");
+  }
+});
+$("#routing-rules-body").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-delete-routing]");
+  if (!button) return;
+  button.disabled = true;
+  try {
+    await api(`/api/admin/approval-routing/${encodeURIComponent(button.dataset.deleteRouting)}`, {
+      method: "DELETE",
+    });
+    await loadAdminControls();
+    showNotice("Approval routing removed.");
+  } catch (error) {
+    showNotice(error.message, "error");
+    button.disabled = false;
+  }
 });
 for (const bodyId of ["issue-history-body", "approvals-body", "approved-body"]) {
   $(`#${bodyId}`).addEventListener("click", (event) => {
@@ -1385,7 +1574,9 @@ for (const bodyId of ["issue-history-body", "approvals-body", "approved-body"]) 
 $("#refresh-issues-button").addEventListener("click", () => void loadIssues().catch((error) => showNotice(error.message, "error")));
 $("#refresh-approvals-button").addEventListener("click", () => void loadApprovals().catch((error) => showNotice(error.message, "error")));
 $("#load-report-button").addEventListener("click", () => void loadReport().catch((error) => showNotice(error.message, "error")));
-$("#refresh-users-button").addEventListener("click", () => void loadUsers().catch((error) => showNotice(error.message, "error")));
+$("#refresh-users-button").addEventListener("click", () =>
+  void Promise.all([loadUsers(), loadAdminControls()]).catch((error) => showNotice(error.message, "error")),
+);
 $("#create-user-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -1404,7 +1595,7 @@ $("#create-user-form").addEventListener("submit", async (event) => {
     form.reset();
     showNotice("User account created. Share the temporary password securely.");
     try {
-      await loadUsers();
+      await Promise.all([loadUsers(), loadAdminControls()]);
     } catch (error) {
       showNotice(`The account was created, but the account list refresh failed: ${error.message}`, "warning");
     }
@@ -1431,7 +1622,7 @@ $("#users-body").addEventListener("click", async (event) => {
     });
     showNotice("User access updated.");
     try {
-      await loadUsers();
+      await Promise.all([loadUsers(), loadAdminControls()]);
     } catch (error) {
       showNotice(`Access was updated, but the account list refresh failed: ${error.message}`, "warning");
     }

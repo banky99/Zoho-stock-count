@@ -10,6 +10,7 @@ import {
   normalizeIssueSubmission,
   parseIssueAttachments,
   requiredString,
+  normalizeSectionAccess,
   hashPassword,
   verifyPassword,
   withConcurrency,
@@ -42,6 +43,28 @@ test("requiredString trims valid values and rejects invalid input", () => {
   assert.equal(requiredString("  org-1 ", "Organization"), "org-1");
   assert.throws(() => requiredString("", "Organization"), /Organization is required/);
   assert.throws(() => requiredString("long", "Name", 3), /3 characters or fewer/);
+});
+
+test("role section settings require a complete, boolean access matrix", () => {
+  const settings = Object.fromEntries(["requester", "approver", "storekeeper"].map((role) => [
+    role,
+    {
+      stockCount: false,
+      inventoryIssue: true,
+      issueHistory: true,
+      approvals: false,
+      reports: false,
+    },
+  ]));
+  assert.deepEqual(normalizeSectionAccess(settings), settings);
+  assert.throws(
+    () => normalizeSectionAccess({ ...settings, requester: { inventoryIssue: true } }),
+    /must include a boolean for every section/,
+  );
+  assert.throws(
+    () => normalizeSectionAccess({ ...settings, admin: settings.requester }),
+    /must include requester, approver, and storekeeper/,
+  );
 });
 
 test("numeric accepts non-negative quantities and rejects invalid amounts", () => {
@@ -205,6 +228,64 @@ test("approval transitions reject self-approval and commit a separate approver",
   assert.equal(transition.status, "approved");
   assert.ok(queries.some(({ sql }) => sql.includes("UPDATE inventory_issues SET status = $2")));
   assert.ok(queries.some(({ sql }) => sql === "COMMIT"));
+});
+
+test("only the configured approver can review a routed request", async () => {
+  const issue = {
+    id: "issue-1",
+    status: "pending_approval",
+    created_by: "requester-1",
+    assigned_approver_id: "approver-1",
+  };
+  const { persistence, queries } = mockPersistence(issue);
+  await assert.rejects(
+    persistence.transitionIssue("issue-1", { id: "approver-2", role: "approver" }, "approve"),
+    (error) => error instanceof PersistenceError && error.statusCode === 403,
+  );
+  assert.ok(queries.some(({ sql }) => sql === "ROLLBACK"));
+
+  const transition = await persistence.transitionIssue(
+    "issue-1",
+    { id: "approver-1", role: "approver" },
+    "approve",
+  );
+  assert.equal(transition.status, "approved");
+});
+
+test("approval routing resolves cost center before department and excludes the requester", async () => {
+  let captured;
+  const persistence = new Persistence({
+    async query(sql, values) {
+      captured = { sql, values };
+      return { rows: [{ approver_id: "cost-center-approver" }] };
+    },
+  });
+  assert.equal(
+    await persistence.resolveIssueApprover(
+      { costCenter: " CC-10 ", department: " Research " },
+      "requester-1",
+    ),
+    "cost-center-approver",
+  );
+  assert.deepEqual(captured.values, ["requester-1", "cc-10", "research"]);
+  assert.match(captured.sql, /ORDER BY CASE r\.match_type WHEN 'cost_center' THEN 0 ELSE 1 END/);
+  assert.match(captured.sql, /u\.id <> \$1/);
+});
+
+test("role section defaults preserve least-privilege app access and admins retain all sections", async () => {
+  const persistence = new Persistence({
+    async query() {
+      return { rows: [] };
+    },
+  });
+  assert.deepEqual(await persistence.getRoleSectionAccess("requester"), {
+    stockCount: false,
+    inventoryIssue: true,
+    issueHistory: true,
+    approvals: false,
+    reports: false,
+  });
+  assert.ok(Object.values(await persistence.getRoleSectionAccess("admin")).every(Boolean));
 });
 
 test("admin can unlock an uncertain posting only after explicit retry action", async () => {

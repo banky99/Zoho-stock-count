@@ -45,6 +45,14 @@ const scopes = [
   "ZohoInventory.inventoryadjustments.CREATE",
   "ZohoBooks.settings.READ",
 ].join(",");
+const sectionNames = {
+  stockCount: "Stock count",
+  inventoryIssue: "Inventory issue",
+  issueHistory: "Issue history",
+  approvals: "Approvals",
+  reports: "Reports",
+};
+const configurableRoles = ["requester", "approver", "storekeeper"];
 
 const zohoSessions = new Map();
 const oauthStates = new Map();
@@ -96,6 +104,47 @@ function requireRole(user, roles) {
   if (!roles.includes(user.role)) {
     throw new HttpError(403, "Your account does not have permission to perform this action.");
   }
+}
+
+async function requireSectionAccess(user, section) {
+  if (user.role !== "admin" && !(await persistence.getRoleSectionAccess(user.role))[section]) {
+    throw new HttpError(403, `Your role does not have access to the ${sectionNames[section]} section.`);
+  }
+}
+
+async function requireAnySectionAccess(user, sections) {
+  if (user.role === "admin") return;
+  const access = await persistence.getRoleSectionAccess(user.role);
+  if (!sections.some((section) => access[section])) {
+    throw new HttpError(
+      403,
+      `Your role does not have access to ${sections.map((section) => sectionNames[section]).join(" or ")}.`,
+    );
+  }
+}
+
+function normalizeSectionAccess(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new HttpError(400, "Section access settings must be an object.");
+  }
+  const sections = Object.keys(sectionNames);
+  const roleKeys = Object.keys(value).sort();
+  if (roleKeys.join(",") !== [...configurableRoles].sort().join(",")) {
+    throw new HttpError(400, "Section settings must include requester, approver, and storekeeper roles.");
+  }
+  return Object.fromEntries(configurableRoles.map((role) => {
+    const roleSettings = value[role];
+    if (!roleSettings || typeof roleSettings !== "object" || Array.isArray(roleSettings)) {
+      throw new HttpError(400, `Section settings for ${role} must be an object.`);
+    }
+    if (
+      Object.keys(roleSettings).sort().join(",") !== [...sections].sort().join(",") ||
+      sections.some((section) => typeof roleSettings[section] !== "boolean")
+    ) {
+      throw new HttpError(400, `Section settings for ${role} must include a boolean for every section.`);
+    }
+    return [role, Object.fromEntries(sections.map((section) => [section, roleSettings[section]]))];
+  }));
 }
 
 function tokenEncryptionKey() {
@@ -319,13 +368,24 @@ async function zohoRequestFrom(session, baseUrl, path, options = {}) {
       ...options.headers,
     },
   });
-  const data = await response.json();
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new HttpError(
+      502,
+      `Zoho ${baseUrl.includes("/books/") ? "Books" : "Inventory"} returned an unreadable response for ${path.split("?")[0]} (HTTP ${response.status}).`,
+    );
+  }
 
   if (!response.ok || (typeof data.code === "number" && data.code !== 0)) {
-    const message =
-      data.message || data.error || `Zoho Inventory returned HTTP ${response.status}.`;
-    const statusCode = response.status === 401 ? 401 : 502;
-    throw new HttpError(statusCode, message);
+    const service = baseUrl.includes("/books/") ? "Books" : "Inventory";
+    const zohoCode = Number.isFinite(Number(data.code)) ? `, Zoho code ${data.code}` : "";
+    const message = data.message || data.error || "Zoho rejected the request.";
+    throw new HttpError(
+      response.status === 401 ? 401 : 502,
+      `Zoho ${service} request to ${path.split("?")[0]} failed (HTTP ${response.status}${zohoCode}): ${message}`,
+    );
   }
   return data;
 }
@@ -979,11 +1039,13 @@ async function handleAuthenticatedApi(request, response, url, user) {
   const zohoSession = () => requireSession(user);
 
   if (request.method === "GET" && pathname === "/api/organizations") {
+    await requireAnySectionAccess(user, ["stockCount", "inventoryIssue"]);
     const data = await zohoRequest(zohoSession(), "/organizations");
     sendJson(response, 200, { organizations: data.organizations || [] });
     return;
   }
   if (request.method === "GET" && pathname === "/api/locations") {
+    await requireAnySectionAccess(user, ["stockCount", "inventoryIssue"]);
     const organizationId = requiredString(url.searchParams.get("organization_id") || "", "Organization ID", 100);
     const query = new URLSearchParams({ organization_id: organizationId });
     const data = await zohoRequest(zohoSession(), `/locations?${query}`);
@@ -991,6 +1053,7 @@ async function handleAuthenticatedApi(request, response, url, user) {
     return;
   }
   if (request.method === "GET" && pathname === "/api/accounts") {
+    await requireSectionAccess(user, "inventoryIssue");
     const organizationId = requiredString(url.searchParams.get("organization_id") || "", "Organization ID", 100);
     const accounts = [];
     for (let page = 1; page <= 1000; page++) {
@@ -999,7 +1062,21 @@ async function handleAuthenticatedApi(request, response, url, user) {
         page: String(page),
         per_page: "200",
       });
-      const data = await zohoBooksRequest(zohoSession(), `/chartofaccounts?${query}`);
+      let data;
+      try {
+        data = await zohoBooksRequest(zohoSession(), `/chartofaccounts?${query}`);
+      } catch (error) {
+        if (
+          error instanceof HttpError &&
+          (error.statusCode === 401 || /not authorized|unauthorized/i.test(error.message))
+        ) {
+          throw new HttpError(
+            error.statusCode,
+            `Zoho Books denied access to its chart of accounts. Confirm Books is enabled for this organization and your Zoho user can access it; then reconnect Zoho to renew the Books settings permission. ${error.message}`,
+          );
+        }
+        throw error;
+      }
       accounts.push(...filterExpenseAccounts(data.chartofaccounts || data.accounts));
       if (!data.page_context?.has_more_page) {
         sendJson(response, 200, { accounts });
@@ -1009,6 +1086,7 @@ async function handleAuthenticatedApi(request, response, url, user) {
     throw new HttpError(502, "Zoho returned more expense accounts than the app can load safely.");
   }
   if (request.method === "GET" && pathname === "/api/item-tracking") {
+    await requireSectionAccess(user, "inventoryIssue");
     const organizationId = requiredString(url.searchParams.get("organization_id") || "", "Organization ID", 100);
     const itemId = requiredString(url.searchParams.get("item_id") || "", "Item ID", 100);
     const locationId = requiredString(url.searchParams.get("location_id") || "", "Location ID", 100);
@@ -1043,7 +1121,28 @@ async function handleAuthenticatedApi(request, response, url, user) {
     }
     throw new HttpError(400, "Tracking type must be batches or serial-numbers.");
   }
+  if (request.method === "GET" && pathname === "/api/item-stock") {
+    await requireSectionAccess(user, "inventoryIssue");
+    const organizationId = requiredString(url.searchParams.get("organization_id") || "", "Organization ID", 100);
+    const itemId = requiredString(url.searchParams.get("item_id") || "", "Item ID", 100);
+    const locationId = requiredString(url.searchParams.get("location_id") || "", "Location ID", 100);
+    const query = new URLSearchParams({ organization_id: organizationId });
+    const data = await zohoRequest(
+      zohoSession(),
+      `/items/${encodeURIComponent(itemId)}?${query}`,
+    );
+    const item = data.item;
+    if (!item || item.item_type !== "inventory" || item.track_inventory === false) {
+      throw new HttpError(404, "Zoho did not return a tracked inventory item.");
+    }
+    sendJson(response, 200, {
+      quantity: getItemStock(item, locationId),
+      unit: String(item.unit || ""),
+    });
+    return;
+  }
   if (request.method === "GET" && pathname === "/api/items") {
+    await requireAnySectionAccess(user, ["stockCount", "inventoryIssue"]);
     const organizationId = requiredString(url.searchParams.get("organization_id") || "", "Organization ID", 100);
     const page = Math.max(1, Math.min(1000, Number(url.searchParams.get("page")) || 1));
     const query = new URLSearchParams({
@@ -1059,12 +1158,14 @@ async function handleAuthenticatedApi(request, response, url, user) {
     return;
   }
   if (request.method === "GET" && pathname === "/api/items/export") {
+    await requireAnySectionAccess(user, ["stockCount", "inventoryIssue"]);
     const organizationId = requiredString(url.searchParams.get("organization_id") || "", "Organization ID", 100);
     const items = await fetchAllInventoryItems(zohoSession(), organizationId);
     sendCsv(response, `zoho-items-${new Date().toISOString().slice(0, 10)}.csv`, itemCsv(items));
     return;
   }
   if (request.method === "POST" && pathname === "/api/counts") {
+    await requireSectionAccess(user, "stockCount");
     requireRole(user, ["admin", "storekeeper"]);
     const body = await readJsonBody(request);
     if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -1077,6 +1178,64 @@ async function handleAuthenticatedApi(request, response, url, user) {
   if (request.method === "GET" && pathname === "/api/admin/users") {
     requireRole(user, ["admin"]);
     sendJson(response, 200, { users: await persistence.listUsers() });
+    return;
+  }
+  if (request.method === "GET" && pathname === "/api/admin/section-access") {
+    requireRole(user, ["admin"]);
+    const settings = {};
+    for (const role of configurableRoles) {
+      settings[role] = await persistence.getRoleSectionAccess(role);
+    }
+    sendJson(response, 200, { sections: sectionNames, settings });
+    return;
+  }
+  if (request.method === "PUT" && pathname === "/api/admin/section-access") {
+    requireRole(user, ["admin"]);
+    const body = await readJsonBody(request, 32_000);
+    const settings = normalizeSectionAccess(body?.settings);
+    await persistence.saveRoleSectionAccess(settings);
+    sendJson(response, 200, { settings });
+    return;
+  }
+  if (request.method === "GET" && pathname === "/api/admin/approval-routing") {
+    requireRole(user, ["admin"]);
+    sendJson(response, 200, { rules: await persistence.listApprovalRoutingRules() });
+    return;
+  }
+  if (request.method === "POST" && pathname === "/api/admin/approval-routing") {
+    requireRole(user, ["admin"]);
+    const body = await readJsonBody(request, 32_000);
+    const matchType = requiredString(body?.matchType, "Routing type", 20);
+    if (!["department", "cost_center"].includes(matchType)) {
+      throw new HttpError(400, "Routing type must be department or cost_center.");
+    }
+    const matchValue = requiredString(body?.matchValue, "Department or cost center", 100);
+    const approverId = requiredString(body?.approverId, "Approver", 100);
+    const approver = (await persistence.listUsers()).find(
+      (candidate) =>
+        candidate.id === approverId &&
+        candidate.role === "approver" &&
+        candidate.active,
+    );
+    if (!approver) {
+      throw new HttpError(400, "Choose an active user with the approver role.");
+    }
+    const rule = await persistence.saveApprovalRoutingRule({
+      matchType,
+      matchValue,
+      approverId,
+      updatedBy: user.id,
+    });
+    sendJson(response, 200, { rule });
+    return;
+  }
+  const routingMatch = pathname.match(/^\/api\/admin\/approval-routing\/([a-f0-9-]+)$/i);
+  if (request.method === "DELETE" && routingMatch) {
+    requireRole(user, ["admin"]);
+    if (!await persistence.deleteApprovalRoutingRule(routingMatch[1])) {
+      throw new HttpError(404, "Approval routing rule not found.");
+    }
+    sendJson(response, 200, { deleted: true });
     return;
   }
   if (request.method === "POST" && pathname === "/api/account/password") {
@@ -1143,6 +1302,7 @@ async function handleAuthenticatedApi(request, response, url, user) {
   }
 
   if (request.method === "POST" && pathname === "/api/issues") {
+    await requireSectionAccess(user, "inventoryIssue");
     const body = await readJsonBody(request);
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       throw new HttpError(400, "Request body must be a JSON object.");
@@ -1160,7 +1320,16 @@ async function handleAuthenticatedApi(request, response, url, user) {
       adjustmentAccountId: prepared.adjustment.line_items[index].adjustment_account_id,
       adjustmentAccountName: prepared.adjustment.line_items[index].adjustment_account_name || "",
     }));
-    const issueId = await persistence.createIssue(prepared.issue, user.id, attachments);
+    const assignedApproverId = await persistence.resolveIssueApprover(
+      prepared.issue.metadata,
+      user.id,
+    );
+    const issueId = await persistence.createIssue(
+      prepared.issue,
+      user.id,
+      attachments,
+      assignedApproverId,
+    );
     sendJson(response, 201, {
       issueId,
       status: "pending_approval",
@@ -1170,6 +1339,10 @@ async function handleAuthenticatedApi(request, response, url, user) {
   }
   if (request.method === "GET" && pathname === "/api/issues") {
     const status = url.searchParams.get("status") || "";
+    await requireSectionAccess(
+      user,
+      ["pending_approval", "approved"].includes(status) ? "approvals" : "issueHistory",
+    );
     if (status && !["pending_approval", "approved", "rejected", "posting", "posting_failed", "issued"].includes(status)) {
       throw new HttpError(400, "Unknown issue status.");
     }
@@ -1181,6 +1354,7 @@ async function handleAuthenticatedApi(request, response, url, user) {
   }
   const attachmentMatch = pathname.match(/^\/api\/issues\/([a-f0-9-]+)\/attachments\/([a-f0-9-]+)$/i);
   if (request.method === "GET" && attachmentMatch) {
+    await requireAnySectionAccess(user, ["approvals", "issueHistory"]);
     const [, issueId, attachmentId] = attachmentMatch;
     const attachment = await persistence.getAttachment(issueId, attachmentId, user.id, user.role);
     if (!attachment) throw new HttpError(404, "Attachment not found.");
@@ -1199,6 +1373,8 @@ async function handleAuthenticatedApi(request, response, url, user) {
   if (request.method === "POST" && transitionMatch) {
     const [, issueId, action] = transitionMatch;
     if (action === "approve" || action === "reject") {
+      await requireSectionAccess(user, "approvals");
+      requireRole(user, ["admin", "approver"]);
       const body = await readJsonBody(request, 32_000);
       const reason = action === "reject"
         ? requiredString(body?.reason, "Rejection reason", 500)
@@ -1214,11 +1390,14 @@ async function handleAuthenticatedApi(request, response, url, user) {
       return;
     }
     if (action === "retry") {
+      requireRole(user, ["admin"]);
       const transition = await persistence.transitionIssue(issueId, user, "retry", {});
       if (transition.missing) throw new HttpError(404, "Issue not found.");
       sendJson(response, 200, { status: "approved" });
       return;
     }
+    await requireSectionAccess(user, "inventoryIssue");
+    requireRole(user, ["admin", "storekeeper"]);
     const claimed = await persistence.transitionIssue(issueId, user, "claim", {});
     if (claimed.missing) throw new HttpError(404, "Issue not found.");
     const record = await persistence.getIssue(issueId, { userId: user.id, role: user.role });
@@ -1264,12 +1443,14 @@ async function handleAuthenticatedApi(request, response, url, user) {
   }
   const issueMatch = pathname.match(/^\/api\/issues\/([a-f0-9-]+)$/i);
   if (request.method === "GET" && issueMatch) {
+    await requireAnySectionAccess(user, ["approvals", "issueHistory"]);
     const issue = await persistence.getIssue(issueMatch[1], { userId: user.id, role: user.role });
     if (!issue) throw new HttpError(404, "Issue not found.");
     sendJson(response, 200, { issue });
     return;
   }
   if (request.method === "GET" && pathname === "/api/reports/consumption") {
+    await requireSectionAccess(user, "reports");
     requireRole(user, ["admin", "approver", "storekeeper"]);
     const todayDate = new Date().toISOString().slice(0, 10);
     const monthStart = `${todayDate.slice(0, 7)}-01`;
@@ -1287,10 +1468,12 @@ async function handleRequest(request, response) {
   try {
     if (request.method === "GET" && url.pathname === "/api/status") {
       const user = await findAuthenticatedUser(request);
+      const sections = user ? await persistence.getRoleSectionAccess(user.role) : {};
       sendJson(response, 200, {
         configured: Boolean(clientId && clientSecret),
         authenticated: Boolean(user),
         user: publicUser(user),
+        sections,
         connected: Boolean(user?.zoho_refresh_token),
       });
       return;
@@ -1479,6 +1662,7 @@ export {
   normalizeIssueSubmission,
   parseIssueAttachments,
   requiredString,
+  normalizeSectionAccess,
   verifyPassword,
   withConcurrency,
 };
