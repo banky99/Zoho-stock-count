@@ -836,8 +836,8 @@ async function handleCountSubmission(session, body) {
       ? undefined
       : requiredString(body.referenceNumber, "Reference", 100);
 
-  if (!Array.isArray(body.counted) || body.counted.length === 0 || body.counted.length > 500) {
-    throw new HttpError(400, "Enter at least one counted item (up to 500 per adjustment).");
+  if (!Array.isArray(body.counted) || body.counted.length === 0 || body.counted.length > 1000) {
+    throw new HttpError(400, "Enter at least one counted item (up to 1,000 per adjustment).");
   }
 
   const submitted = body.counted.map((entry) => ({

@@ -691,8 +691,8 @@ async function importCountFile(file) {
   const quantityColumn = quantityColumns[0];
   const countRows = rows.filter((row) => row[quantityColumn] !== "");
   if (!countRows.length) throw new Error(`No values were found in the ${quantityColumn} column.`);
-  if (countRows.length > 500) {
-    throw new Error("Import up to 500 counted items at a time to keep one adjustment safe to post.");
+  if (countRows.length > 1000) {
+    throw new Error("Import up to 1,000 counted items at a time to keep one adjustment safe to post.");
   }
 
   const locationIds = [...new Set(

@@ -80,6 +80,30 @@ test("count submission requires one explicit warehouse", async () => {
   );
 });
 
+test("count submission accepts up to 1,000 items", async () => {
+  await assert.rejects(
+    handleCountSubmission({}, {
+      organizationId: "org-1",
+      locationId: "location-1",
+      date: "2026-10-18",
+      counted: Array.from({ length: 1000 }, () => ({ itemId: "", counted: 0 })),
+    }),
+    /Item ID is required/,
+  );
+});
+
+test("count submission rejects more than 1,000 items", async () => {
+  await assert.rejects(
+    handleCountSubmission({}, {
+      organizationId: "org-1",
+      locationId: "location-1",
+      date: "2026-10-18",
+      counted: Array.from({ length: 1001 }, (_, index) => ({ itemId: `item-${index}`, counted: 0 })),
+    }),
+    /up to 1,000 per adjustment/,
+  );
+});
+
 test("adjustment account uses the item's configured purchase/COGS account", () => {
   assert.deepEqual(
     getItemAdjustmentAccount({
