@@ -134,10 +134,8 @@ test("count submission applies description, custom fields, and reporting tags", 
         reporting_tags: [{
           tag_id: "tag-1",
           tag_name: "Department",
+          is_active: true,
           is_mandatory: true,
-          multi_preference_entities: {
-            entities: [{ entity_name: "inventory_adjustment", is_enabled: true }],
-          },
         }],
       };
     }
@@ -186,6 +184,41 @@ test("count submission applies description, custom fields, and reporting tags", 
     /Select a valid option for the "Count reason" custom field/,
   );
   assert.equal(postedAdjustment, undefined);
+});
+
+test("count submission proceeds when Zoho has no reporting tags configured", async () => {
+  let postedAdjustment;
+  const request = async (_session, path, options = {}) => {
+    if (path.startsWith("/items/item-1?")) {
+      return {
+        item: {
+          item_id: "item-1",
+          name: "Widget",
+          item_type: "inventory",
+          track_inventory: true,
+          purchase_account_id: "cogs-1",
+          locations: [{ location_id: "warehouse-1", location_stock_on_hand: "2" }],
+        },
+      };
+    }
+    if (path.startsWith("/settings/fields?")) return { fields: [] };
+    if (path.startsWith("/reportingtags?")) return {};
+    if (path.startsWith("/inventoryadjustments?")) {
+      postedAdjustment = JSON.parse(options.body);
+      return { inventory_adjustment: { inventory_adjustment_id: "adjustment-1" } };
+    }
+    throw new Error(`Unexpected Zoho request: ${path}`);
+  };
+  const result = await handleCountSubmission({}, {
+    organizationId: "org-1",
+    locationId: "warehouse-1",
+    date: "2026-10-18",
+    counted: [{ itemId: "item-1", counted: 3 }],
+  }, request);
+
+  assert.equal(result.adjustmentId, "adjustment-1");
+  assert.equal(postedAdjustment.description, "Quantity adjustment created after a physical stock count.");
+  assert.equal(postedAdjustment.line_items[0].tags, undefined);
 });
 
 test("unchanged count does not require adjustment-only settings", async () => {

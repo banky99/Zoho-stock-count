@@ -814,13 +814,15 @@ function itemCsv(items) {
 }
 
 function normalizeCountAdjustmentOptions(fieldsData, tagsData, tagOptionsData) {
-  if (!Array.isArray(fieldsData.fields)) {
+  const configuredFields = fieldsData.fields ?? fieldsData.customfields ?? [];
+  const configuredTags = tagsData.reporting_tags ?? tagsData.reportingtags ?? [];
+  if (!Array.isArray(configuredFields)) {
     throw new HttpError(502, "Zoho did not return adjustment custom-field configuration.");
   }
-  if (!Array.isArray(tagsData.reporting_tags)) {
+  if (!Array.isArray(configuredTags)) {
     throw new HttpError(502, "Zoho did not return reporting-tag configuration.");
   }
-  const fields = (fieldsData.fields || [])
+  const fields = configuredFields
     .filter((field) => field.customfield_id && field.is_active !== false)
     .map((field) => {
       const optionList = [
@@ -844,11 +846,8 @@ function normalizeCountAdjustmentOptions(fieldsData, tagsData, tagOptionsData) {
         options,
       };
     });
-  const tags = (tagsData.reporting_tags || [])
-    .filter((tag) => tag.is_active !== false && tag.status !== "inactive" &&
-      tag.multi_preference_entities?.entities?.some(
-        (entity) => entity.entity_name === "inventory_adjustment" && entity.is_enabled === true,
-      ))
+  const tags = configuredTags
+    .filter((tag) => tag.is_active !== false && tag.is_draft !== true && tag.status !== "inactive")
     .map((tag) => ({
       id: String(tag.tag_id),
       label: String(tag.tag_name || tag.tag_id),
@@ -876,11 +875,12 @@ async function getCountAdjustmentOptions(session, organizationId, request = zoho
     ),
     request(session, `/reportingtags?${query}`),
   ]);
-  const eligibleTags = (tagsData.reporting_tags || []).filter((tag) =>
-    tag.is_active !== false && tag.status !== "inactive" &&
-    tag.multi_preference_entities?.entities?.some(
-      (entity) => entity.entity_name === "inventory_adjustment" && entity.is_enabled === true,
-    ),
+  const configuredTags = tagsData.reporting_tags ?? tagsData.reportingtags ?? [];
+  if (!Array.isArray(configuredTags)) {
+    throw new HttpError(502, "Zoho returned an invalid reporting-tag list.");
+  }
+  const eligibleTags = configuredTags.filter(
+    (tag) => tag.is_active !== false && tag.is_draft !== true && tag.status !== "inactive",
   );
   const tagOptions = await Promise.all(eligibleTags.map(async (tag) => {
     const tagId = String(tag.tag_id || "");
