@@ -238,6 +238,15 @@ td { height: 52px; border-top: 1px solid #f0f2ee; color: #657168; font-size: 9px
 .dialog-fields label { display: grid; gap: 6px; color: #707b72; font-size: 9px; font-weight: 600; }
 .dialog-fields input { width: 100%; height: 34px; padding: 0 9px; border: 1px solid #e3e9e2; border-radius: 5px; outline: 0; background: #fff; color: #566159; font-size: 9px; }
 .dialog-fields input:focus { border-color: #9fbea4; }
+.adjustment-metadata-fields { display: grid; gap: 11px; margin-top: 12px; }
+.adjustment-metadata-fields > label, .adjustment-metadata-fields #count-reporting-tags, .adjustment-metadata-fields #count-custom-fields { display: grid; gap: 9px; }
+.adjustment-metadata-fields label { display: grid; gap: 6px; color: #707b72; font-size: 9px; font-weight: 600; }
+.adjustment-metadata-fields input, .adjustment-metadata-fields select, .adjustment-metadata-fields textarea { width: 100%; min-height: 34px; padding: 8px 9px; border: 1px solid #e3e9e2; border-radius: 5px; outline: 0; background: #fff; color: #566159; font: inherit; }
+.adjustment-metadata-fields textarea { resize: vertical; }
+.adjustment-metadata-fields input:focus, .adjustment-metadata-fields select:focus, .adjustment-metadata-fields textarea:focus { border-color: #9fbea4; }
+.adjustment-metadata-fields .metadata-empty { margin: 0; color: #89938b; font-size: 9px; }
+.metadata-heading { color: #89938b; font-size: 8px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; }
+.review-dialog { max-height: calc(100vh - 40px); overflow-y: auto; }
 .optional-label { color: #aab0aa; font-weight: 400; }
 .review-warning { display: flex; gap: 9px; margin-top: 16px; padding: 10px; border: 1px solid #f0e8db; border-radius: 6px; background: #fcf8f1; }
 .review-warning > span { display: grid; width: 16px; height: 16px; flex: 0 0 auto; place-items: center; border: 1px solid #d9bd91; border-radius: 50%; color: #a27b43; font-size: 9px; font-weight: 700; }

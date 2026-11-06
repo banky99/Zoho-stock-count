@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f6f7f3">
-    <title>Stock Count — Zoho Inventory</title>
+    <title>Agile StockFlow — Zoho Inventory</title>
     <link rel="stylesheet" href="/styles.css">
     <script type="module" src="/app.js"></script>
   </head>
@@ -16,7 +16,7 @@
         </span>
         <span class="eyebrow">SECURE WORKSPACE</span>
         <h1 id="access-title">Welcome back<span class="heading-period">.</span></h1>
-        <p>Sign in with your individual Stockroom account.</p>
+        <p>Sign in with your individual Agile StockFlow account.</p>
         <label for="access-email">Email address</label>
         <input id="access-email" name="email" type="email" autocomplete="username" required>
         <label for="access-password">Password</label>
@@ -27,11 +27,11 @@
     </section>
     <div class="app-shell" id="app-shell">
       <aside class="sidebar">
-        <a class="brand" href="/" aria-label="Stock Count home">
+        <a class="brand" href="/" aria-label="Agile StockFlow home">
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 32 32" fill="none"><path d="M5 10.5 16 5l11 5.5v12L16 28 5 22.5v-12Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m5.5 10.7 10.5 5.5 10.5-5.5M16 16.5V27M10.5 8 21.7 14" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
           </span>
-          <span class="brand-copy"><strong>Stockroom</strong><small>for Zoho Inventory</small></span>
+          <span class="brand-copy"><strong>Agile StockFlow</strong><small>for Zoho Inventory</small></span>
         </a>
 
         <div class="sidebar-label">WORKSPACE</div>
@@ -75,8 +75,8 @@
             <div><strong>Count with confidence</strong><p>We check Zoho's latest stock before any adjustment is made.</p></div>
           </div>
           <div class="account-row">
-            <span class="account-avatar" id="account-avatar">SC</span>
-            <span class="account-meta"><strong id="account-name">Stockroom</strong><small id="account-role">Individual account</small></span>
+            <span class="account-avatar" id="account-avatar">AS</span>
+            <span class="account-meta"><strong id="account-name">Agile StockFlow</strong><small id="account-role">Individual account</small></span>
             <span class="secure-mark" title="OAuth tokens stay on this server" aria-label="OAuth tokens stay on this server">
               <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4.25" y="8.5" width="11.5" height="8" rx="1.5"/><path d="M6.75 8.5V6a3.25 3.25 0 0 1 6.5 0v2.5m-3.25 3v2"/></svg>
             </span>
@@ -305,7 +305,7 @@
               <section class="issue-card"><div class="issue-section-heading"><div><h3>Accounts</h3><p id="users-caption">Loading users…</p></div><button class="secondary-button" id="refresh-users-button" type="button">Refresh</button></div><div class="table-scroll"><table class="issue-table"><thead><tr><th>NAME</th><th>EMAIL</th><th>ROLE</th><th>STATUS</th><th>ACCESS</th></tr></thead><tbody id="users-body"></tbody></table></div></section>
             </section>
           </div>
-          <footer class="page-footer"><span>Stockroom <span class="footer-dot">·</span> Accurate counts, calmer days.</span><span class="footer-security"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4.25" y="8.5" width="11.5" height="8" rx="1.5"/><path d="M6.75 8.5V6a3.25 3.25 0 0 1 6.5 0v2.5"/></svg> Secure connection to Zoho Inventory</span></footer>
+          <footer class="page-footer"><span>Agile StockFlow <span class="footer-dot">·</span> Accurate counts, calmer days.</span><span class="footer-security"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4.25" y="8.5" width="11.5" height="8" rx="1.5"/><path d="M6.75 8.5V6a3.25 3.25 0 0 1 6.5 0v2.5"/></svg> Secure connection to Zoho Inventory</span></footer>
         </section>
       </main>
     </div>
@@ -325,6 +325,11 @@
       <div class="dialog-fields">
         <label>Adjustment date<input id="adjustment-date" type="date" required></label>
         <label>Reference <span class="optional-label">optional</span><input id="reference-number" type="text" maxlength="100" placeholder="e.g. October cycle count"></label>
+      </div>
+      <div class="adjustment-metadata-fields">
+        <label>Adjustment description<textarea id="count-description" maxlength="1000" rows="3" required>Quantity adjustment created after a physical stock count.</textarea></label>
+        <div id="count-reporting-tags"></div>
+        <div id="count-custom-fields"></div>
       </div>
       <div class="review-warning"><span>i</span><p>This creates a quantity adjustment for the selected warehouse and uses each item's configured purchase/COGS account as the adjustment offset. Zoho uses the item's inventory asset account for the balancing entry. No separate journal is created.</p></div>
       <div class="dialog-actions"><button class="secondary-button" id="cancel-review-button" type="button">Back to count</button><button class="primary-button" id="submit-count-button" type="button">Create adjustment <span aria-hidden="true">→</span></button></div>

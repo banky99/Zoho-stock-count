@@ -20,6 +20,7 @@ const state = {
   issueAccountsOrganizationId: "",
   pendingIssue: null,
   issues: [],
+  countAdjustmentOptions: null,
   counted: new Map(),
   page: 1,
   hasMore: false,
@@ -898,7 +899,52 @@ function beginOAuth() {
   else showNotice("Add ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET to .env, then restart the server.", "warning");
 }
 
-function openReview() {
+function renderCountAdjustmentOptions(options) {
+  state.countAdjustmentOptions = options;
+  const reportingTags = $("#count-reporting-tags");
+  reportingTags.innerHTML = options.reportingTags.length
+    ? `<span class="metadata-heading">Reporting tags</span>${options.reportingTags.map((tag) => `
+      <label>${escapeHtml(tag.label)}${tag.required ? "" : ' <span class="optional-label">optional</span>'}
+        <select data-reporting-tag="${escapeHtml(tag.id)}" ${tag.required ? "required" : ""}>
+          <option value="">${tag.required ? "Select an option…" : "No option selected"}</option>
+          ${tag.options.map((option) => `<option value="${escapeHtml(option.value)}">${escapeHtml(option.label)}</option>`).join("")}
+        </select>
+      </label>
+    `).join("")}`
+    : '<p class="metadata-empty">No reporting tags are enabled for inventory adjustments.</p>';
+
+  const customFields = $("#count-custom-fields");
+  const requiredFields = options.fields.filter((field) => field.required);
+  const optionalFields = options.fields.filter((field) => !field.required);
+  customFields.innerHTML = [
+    options.fields.length ? '<span class="metadata-heading">Custom fields</span>' : "",
+    ...requiredFields.map((field) => customFieldControl(field, true)),
+    optionalFields.length
+      ? `<label>Custom field <span class="optional-label">optional</span>
+          <select id="optional-custom-field">
+            <option value="">Select a field…</option>
+            ${optionalFields.map((field) => `<option value="${escapeHtml(field.id)}">${escapeHtml(field.label)}</option>`).join("")}
+          </select>
+        </label>
+        <div id="optional-custom-field-value"></div>`
+      : "",
+    options.fields.length ? "" : '<p class="metadata-empty">No custom fields are configured for inventory adjustments.</p>',
+  ].join("");
+}
+
+function customFieldControl(field, required) {
+  const requiredAttribute = required ? "required" : "";
+  const placeholder = required ? "Select a value…" : "No value";
+  const control = field.options.length
+    ? `<select data-custom-field="${escapeHtml(field.id)}" ${requiredAttribute}>
+        <option value="">${placeholder}</option>
+        ${field.options.map((option) => `<option value="${escapeHtml(option.value)}">${escapeHtml(option.label)}</option>`).join("")}
+      </select>`
+    : `<input data-custom-field="${escapeHtml(field.id)}" type="text" maxlength="1000" ${requiredAttribute}>`;
+  return `<label>${escapeHtml(field.label)}${required ? "" : ' <span class="optional-label">optional</span>'}${control}</label>`;
+}
+
+async function openReview() {
   if (!$("#location-select").value) {
     showNotice("Select a warehouse before reviewing this count.", "warning");
     return;
@@ -914,7 +960,18 @@ function openReview() {
   $("#review-warehouse").textContent =
     $("#location-select").selectedOptions[0]?.textContent || "Selected warehouse";
   $("#adjustment-date").value = today();
-  $("#review-dialog").showModal();
+  $("#review-button").disabled = true;
+  try {
+    const organizationId = $("#organization-select").value;
+    const options = await api(`/api/count-adjustment-options?organization_id=${encodeURIComponent(organizationId)}`);
+    renderCountAdjustmentOptions(options);
+    $("#count-description").value = "Quantity adjustment created after a physical stock count.";
+    $("#review-dialog").showModal();
+  } catch (error) {
+    showNotice(`Could not load Zoho adjustment fields: ${error.message}`, "error");
+  } finally {
+    updateStats();
+  }
 }
 
 async function openIssueReview(event) {
@@ -1009,6 +1066,21 @@ async function submitCount() {
     }));
   if (!counted.length) return;
 
+  const hasKnownDifferences = Number($("#review-variance").textContent) > 0;
+  const missingRequired = [...$("#review-dialog").querySelectorAll("[required]")]
+    .filter((field) => hasKnownDifferences || !field.matches("[data-reporting-tag], [data-custom-field]"))
+    .find((field) => !field.value.trim());
+  if (missingRequired) {
+    missingRequired.reportValidity();
+    return;
+  }
+  const reportingTags = [...$("#count-reporting-tags").querySelectorAll("[data-reporting-tag]")]
+    .filter((field) => field.value)
+    .map((field) => ({ tagId: field.dataset.reportingTag, optionId: field.value }));
+  const customFields = [...$("#count-custom-fields").querySelectorAll("[data-custom-field]")]
+    .filter((field) => field.value.trim())
+    .map((field) => ({ fieldId: field.dataset.customField, value: field.value.trim() }));
+
   const button = $("#submit-count-button");
   button.disabled = true;
   button.textContent = "Verifying live stock…";
@@ -1020,6 +1092,9 @@ async function submitCount() {
         locationId: $("#location-select").value,
         date: $("#adjustment-date").value,
         referenceNumber: $("#reference-number").value.trim(),
+        description: $("#count-description").value.trim(),
+        reportingTags,
+        customFields,
         counted,
       }),
     });
@@ -1386,6 +1461,13 @@ $("#counts-file-input").addEventListener("change", (event) => {
   if (file) void importCountFile(file).catch((error) => showNotice(error.message, "error"));
 });
 $("#review-button").addEventListener("click", openReview);
+$("#count-custom-fields").addEventListener("change", (event) => {
+  if (event.target.id !== "optional-custom-field") return;
+  const field = state.countAdjustmentOptions?.fields.find(
+    (candidate) => candidate.id === event.target.value,
+  );
+  $("#optional-custom-field-value").innerHTML = field ? customFieldControl(field, false) : "";
+});
 $("#count-link").addEventListener("click", (event) => {
   event.preventDefault();
   showWorkspace("count");

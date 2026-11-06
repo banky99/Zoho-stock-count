@@ -104,6 +104,117 @@ test("count submission rejects more than 1,000 items", async () => {
   );
 });
 
+test("count submission applies description, custom fields, and reporting tags", async () => {
+  let postedAdjustment;
+  const request = async (_session, path, options = {}) => {
+    if (path.startsWith("/items/item-1?")) {
+      return {
+        item: {
+          item_id: "item-1",
+          name: "Widget",
+          item_type: "inventory",
+          track_inventory: true,
+          purchase_account_id: "cogs-1",
+          locations: [{ location_id: "warehouse-1", location_stock_on_hand: "2" }],
+        },
+      };
+    }
+    if (path.startsWith("/settings/fields?")) {
+      return {
+        fields: [{
+          customfield_id: "field-1",
+          field_name_formatted: "Count reason",
+          is_mandatory: true,
+          options: [{ value: "Cycle count", option_name: "Cycle count" }],
+        }],
+      };
+    }
+    if (path.startsWith("/reportingtags?")) {
+      return {
+        reporting_tags: [{
+          tag_id: "tag-1",
+          tag_name: "Department",
+          is_mandatory: true,
+          multi_preference_entities: {
+            entities: [{ entity_name: "inventory_adjustment", is_enabled: true }],
+          },
+        }],
+      };
+    }
+    if (path.startsWith("/reportingtags/tag-1/options/all?")) {
+      return { results: [{ option_id: "option-1", option_name: "Warehouse" }] };
+    }
+    if (path.startsWith("/inventoryadjustments?")) {
+      postedAdjustment = JSON.parse(options.body);
+      return { inventory_adjustment: { inventory_adjustment_id: "adjustment-1" } };
+    }
+    throw new Error(`Unexpected Zoho request: ${path}`);
+  };
+
+  const result = await handleCountSubmission({}, {
+    organizationId: "org-1",
+    locationId: "warehouse-1",
+    date: "2026-10-18",
+    description: "Annual warehouse count",
+    customFields: [{ fieldId: "field-1", value: "Cycle count" }],
+    reportingTags: [{ tagId: "tag-1", optionId: "option-1" }],
+    counted: [{ itemId: "item-1", counted: 5 }],
+  }, request);
+
+  assert.equal(result.adjustmentId, "adjustment-1");
+  assert.equal(postedAdjustment.description, "Annual warehouse count");
+  assert.deepEqual(postedAdjustment.custom_fields, [{
+    customfield_id: "field-1",
+    label: "Count reason",
+    value: "Cycle count",
+  }]);
+  assert.deepEqual(postedAdjustment.line_items[0].tags, [{
+    tag_id: "tag-1",
+    tag_option_id: "option-1",
+  }]);
+
+  postedAdjustment = undefined;
+  await assert.rejects(
+    handleCountSubmission({}, {
+      organizationId: "org-1",
+      locationId: "warehouse-1",
+      date: "2026-10-18",
+      customFields: [{ fieldId: "field-1", value: "Not a configured option" }],
+      reportingTags: [{ tagId: "tag-1", optionId: "option-1" }],
+      counted: [{ itemId: "item-1", counted: 5 }],
+    }, request),
+    /Select a valid option for the "Count reason" custom field/,
+  );
+  assert.equal(postedAdjustment, undefined);
+});
+
+test("unchanged count does not require adjustment-only settings", async () => {
+  let calls = 0;
+  const request = async (_session, path) => {
+    calls++;
+    if (!path.startsWith("/items/item-1?")) {
+      throw new Error(`Unexpected Zoho request: ${path}`);
+    }
+    return {
+      item: {
+        item_id: "item-1",
+        name: "Widget",
+        item_type: "inventory",
+        track_inventory: true,
+        locations: [{ location_id: "warehouse-1", location_stock_on_hand: "5" }],
+      },
+    };
+  };
+  const result = await handleCountSubmission({}, {
+    organizationId: "org-1",
+    locationId: "warehouse-1",
+    date: "2026-10-18",
+    counted: [{ itemId: "item-1", counted: 5 }],
+  }, request);
+  assert.equal(result.unchanged, true);
+  assert.equal(calls, 1);
+});
+
 test("adjustment account uses the item's configured purchase/COGS account", () => {
   assert.deepEqual(
     getItemAdjustmentAccount({

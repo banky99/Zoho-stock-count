@@ -813,7 +813,91 @@ function itemCsv(items) {
   return stringifyCsv(headers, rows);
 }
 
-async function handleCountSubmission(session, body) {
+function normalizeCountAdjustmentOptions(fieldsData, tagsData, tagOptionsData) {
+  if (!Array.isArray(fieldsData.fields)) {
+    throw new HttpError(502, "Zoho did not return adjustment custom-field configuration.");
+  }
+  if (!Array.isArray(tagsData.reporting_tags)) {
+    throw new HttpError(502, "Zoho did not return reporting-tag configuration.");
+  }
+  const fields = (fieldsData.fields || [])
+    .filter((field) => field.customfield_id && field.is_active !== false)
+    .map((field) => {
+      const optionList = [
+        field.options,
+        field.dropdown_options,
+        field.picklist_options,
+        field.allowed_values,
+      ].find(Array.isArray) || [];
+      const options = optionList.map((option) => (
+        typeof option === "string"
+          ? { value: option, label: option }
+          : {
+            value: String(option.value ?? option.option_value ?? option.option_name ?? option.name ?? ""),
+            label: String(option.option_name ?? option.name ?? option.value ?? option.option_value ?? ""),
+          }
+      )).filter((option) => option.value && option.label);
+      return {
+        id: String(field.customfield_id),
+        label: String(field.field_name_formatted || field.label || field.field_name || field.customfield_id),
+        required: field.is_mandatory === true,
+        options,
+      };
+    });
+  const tags = (tagsData.reporting_tags || [])
+    .filter((tag) => tag.is_active !== false && tag.status !== "inactive" &&
+      tag.multi_preference_entities?.entities?.some(
+        (entity) => entity.entity_name === "inventory_adjustment" && entity.is_enabled === true,
+      ))
+    .map((tag) => ({
+      id: String(tag.tag_id),
+      label: String(tag.tag_name || tag.tag_id),
+      required: tag.is_mandatory === true,
+      options: (tagOptionsData.get(String(tag.tag_id))?.results || [])
+        .filter((option) => option.option_id !== "untagged")
+        .map((option) => ({
+          value: String(option.option_id),
+          label: String(option.option_name || ""),
+        }))
+        .filter((option) => option.value && option.label),
+    }));
+  return { fields, reportingTags: tags };
+}
+
+async function getCountAdjustmentOptions(session, organizationId, request = zohoRequest) {
+  const query = new URLSearchParams({ organization_id: organizationId });
+  const [fieldsData, tagsData] = await Promise.all([
+    request(
+      session,
+      `/settings/fields?${new URLSearchParams({
+        organization_id: organizationId,
+        entity: "inventory_adjustment",
+      })}`,
+    ),
+    request(session, `/reportingtags?${query}`),
+  ]);
+  const eligibleTags = (tagsData.reporting_tags || []).filter((tag) =>
+    tag.is_active !== false && tag.status !== "inactive" &&
+    tag.multi_preference_entities?.entities?.some(
+      (entity) => entity.entity_name === "inventory_adjustment" && entity.is_enabled === true,
+    ),
+  );
+  const tagOptions = await Promise.all(eligibleTags.map(async (tag) => {
+    const tagId = String(tag.tag_id || "");
+    if (!tagId) throw new HttpError(502, "Zoho returned a reporting tag without an ID.");
+    const options = await request(
+      session,
+      `/reportingtags/${encodeURIComponent(tagId)}/options/all?${query}`,
+    );
+    if (!Array.isArray(options.results)) {
+      throw new HttpError(502, `Zoho did not return options for reporting tag "${tag.tag_name || tagId}".`);
+    }
+    return [tagId, options];
+  }));
+  return normalizeCountAdjustmentOptions(fieldsData, tagsData, new Map(tagOptions));
+}
+
+async function handleCountSubmission(session, body, request = zohoRequest) {
   const organizationId = requiredString(body.organizationId, "Organization ID", 100);
   const locationId =
     body.locationId === "" || body.locationId == null
@@ -835,6 +919,10 @@ async function handleCountSubmission(session, body) {
     body.referenceNumber == null || body.referenceNumber === ""
       ? undefined
       : requiredString(body.referenceNumber, "Reference", 100);
+  const description =
+    body.description == null || body.description === ""
+      ? "Quantity adjustment created after a physical stock count."
+      : requiredString(body.description, "Description", 1000);
 
   if (!Array.isArray(body.counted) || body.counted.length === 0 || body.counted.length > 1000) {
     throw new HttpError(400, "Enter at least one counted item (up to 1,000 per adjustment).");
@@ -851,7 +939,7 @@ async function handleCountSubmission(session, body) {
 
   const verified = await withConcurrency(submitted, 4, async (entry) => {
     const query = new URLSearchParams({ organization_id: organizationId });
-    const data = await zohoRequest(
+    const data = await request(
       session,
       `/items/${encodeURIComponent(entry.itemId)}?${query}`,
     );
@@ -885,17 +973,92 @@ async function handleCountSubmission(session, body) {
     return { unchanged: true, message: "All counted quantities match Zoho. No adjustment was needed." };
   }
 
+  const adjustmentOptions = await getCountAdjustmentOptions(session, organizationId, request);
+  const submittedTags = body.reportingTags == null ? [] : body.reportingTags;
+  if (!Array.isArray(submittedTags)) {
+    throw new HttpError(400, "Reporting tags must be provided as a list.");
+  }
+  const selectedTags = submittedTags.map((tag) => {
+    if (!tag || typeof tag !== "object" || Array.isArray(tag)) {
+      throw new HttpError(400, "Each reporting tag must be an object.");
+    }
+    return {
+      tagId: requiredString(String(tag.tagId || ""), "Reporting tag", 100),
+      optionId: requiredString(String(tag.optionId || ""), "Reporting tag option", 100),
+    };
+  });
+  if (new Set(selectedTags.map((tag) => tag.tagId)).size !== selectedTags.length) {
+    throw new HttpError(400, "A reporting tag can only be selected once.");
+  }
+  const reportingTags = selectedTags.map((selected) => {
+    const configuredTag = adjustmentOptions.reportingTags.find((tag) => tag.id === selected.tagId);
+    if (!configuredTag || !configuredTag.options.some((option) => option.value === selected.optionId)) {
+      throw new HttpError(400, "Select a valid reporting tag option configured for inventory adjustments.");
+    }
+    return { tag_id: selected.tagId, tag_option_id: selected.optionId };
+  });
+  const missingTag = adjustmentOptions.reportingTags.find(
+    (tag) => tag.required && !selectedTags.some((selected) => selected.tagId === tag.id),
+  );
+  if (missingTag) {
+    throw new HttpError(400, `Select an option for the required reporting tag "${missingTag.label}".`);
+  }
+
+  const submittedFields = body.customFields == null ? [] : body.customFields;
+  if (!Array.isArray(submittedFields)) {
+    throw new HttpError(400, "Custom fields must be provided as a list.");
+  }
+  const selectedFields = submittedFields.map((field) => {
+    if (!field || typeof field !== "object" || Array.isArray(field)) {
+      throw new HttpError(400, "Each custom field must be an object.");
+    }
+    return {
+      fieldId: requiredString(String(field.fieldId || ""), "Custom field", 100),
+      value: requiredString(String(field.value ?? ""), "Custom field value", 1000),
+    };
+  });
+  if (new Set(selectedFields.map((field) => field.fieldId)).size !== selectedFields.length) {
+    throw new HttpError(400, "A custom field can only be submitted once.");
+  }
+  const customFields = selectedFields.map((selected) => {
+    const configuredField = adjustmentOptions.fields.find((field) => field.id === selected.fieldId);
+    if (!configuredField) {
+      throw new HttpError(400, "Select a custom field configured for inventory adjustments.");
+    }
+    if (
+      configuredField.options.length &&
+      !configuredField.options.some((option) => option.value === selected.value)
+    ) {
+      throw new HttpError(400, `Select a valid option for the "${configuredField.label}" custom field.`);
+    }
+    return {
+      customfield_id: configuredField.id,
+      label: configuredField.label,
+      value: selected.value,
+    };
+  });
+  const missingField = adjustmentOptions.fields.find(
+    (field) => field.required && !selectedFields.some((selected) => selected.fieldId === field.id),
+  );
+  if (missingField) {
+    throw new HttpError(400, `Enter a value for the required custom field "${missingField.label}".`);
+  }
+
   const query = new URLSearchParams({ organization_id: organizationId });
   const adjustment = {
     date,
     reason: "Stock Count",
     adjustment_type: "quantity",
-    description: "Quantity adjustment created after a physical stock count.",
+    description,
+    ...(customFields.length ? { custom_fields: customFields } : {}),
     ...(referenceNumber ? { reference_number: referenceNumber } : {}),
     ...(locationId ? { location_id: locationId } : {}),
-    line_items: lineItems,
+    line_items: lineItems.map((lineItem) => ({
+      ...lineItem,
+      ...(reportingTags.length ? { tags: reportingTags } : {}),
+    })),
   };
-  const result = await zohoRequest(
+  const result = await request(
     session,
     `/inventoryadjustments?${query}`,
     { method: "POST", body: JSON.stringify(adjustment) },
@@ -1051,6 +1214,16 @@ async function handleAuthenticatedApi(request, response, url, user) {
     const query = new URLSearchParams({ organization_id: organizationId });
     const data = await zohoRequest(zohoSession(), `/locations?${query}`);
     sendJson(response, 200, { locations: data.locations || [] });
+    return;
+  }
+  if (request.method === "GET" && pathname === "/api/count-adjustment-options") {
+    await requireSectionAccess(user, "stockCount");
+    const organizationId = requiredString(
+      url.searchParams.get("organization_id") || "",
+      "Organization ID",
+      100,
+    );
+    sendJson(response, 200, await getCountAdjustmentOptions(zohoSession(), organizationId));
     return;
   }
   if (request.method === "GET" && pathname === "/api/accounts") {
@@ -1641,7 +1814,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       console.log(`Created initial administrator account for ${bootstrapAdminEmail}. Remove the bootstrap password from the environment after first sign-in.`);
     }
     server.listen(port, () => {
-      console.log(`Stockroom for Zoho Inventory is running at http://localhost:${port}`);
+      console.log(`Agile StockFlow for Zoho Inventory is running at http://localhost:${port}`);
       if (!clientId || !clientSecret) {
         console.log("Add Zoho OAuth credentials to .env to connect your Inventory account.");
       }

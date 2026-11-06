@@ -1,8 +1,8 @@
 {
-  "name": "zoho-stock-count",
+  "name": "agile-stockflow",
   "version": "1.0.0",
   "private": true,
-  "description": "A focused stock-counting app for Zoho Inventory",
+  "description": "Agile StockFlow for counting and adjusting Zoho Inventory",
   "type": "module",
   "scripts": {
     "build": "npm run check",

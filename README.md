@@ -1,4 +1,4 @@
-# Stockroom for Zoho Inventory
+# Agile StockFlow for Zoho Inventory
 
 A small web app for counting physical inventory and creating quantity adjustments in Zoho Inventory. OAuth credentials and tokens stay on the Node server. Before an adjustment is created, the server fetches each item's latest Zoho stock and calculates the actual difference itself.
 
@@ -25,7 +25,7 @@ Neon connection URLs enable TLS through their `sslmode` parameter. The app prese
 
 ## Count inventory
 
-Choose an organization and one warehouse, search or load items, and enter physical quantities for the items you counted. Counts cannot be submitted without a warehouse. Select **Review count** to inspect the summary and reference before posting. The server fetches current item stock from Zoho again and creates an adjustment only for quantities that differ. If Zoho cannot verify a selected item's current stock at the warehouse, the entire adjustment is stopped and an error is shown.
+Choose an organization and one warehouse, search or load items, and enter physical quantities for the items you counted. Counts cannot be submitted without a warehouse. Select **Review count** to inspect the summary, enter an adjustment description and reference, and set any enabled reporting tags or custom fields before posting. The server fetches current item stock from Zoho again and creates an adjustment only for quantities that differ. If Zoho cannot verify a selected item's current stock at the warehouse, the entire adjustment is stopped and an error is shown.
 
 ## Issue inventory
 
