@@ -14,6 +14,7 @@ import {
   hashPassword,
   verifyPassword,
   withConcurrency,
+  createZohoRequestRateLimiter,
 } from "./server.mjs";
 import { Persistence, PersistenceError } from "./persistence.mjs";
 
@@ -37,6 +38,22 @@ test("getItemStock reports unavailable location stock rather than guessing", () 
     getItemStock({ locations: [{ location_id: "north", location_stock_on_hand: null }] }, "north"),
     null,
   );
+});
+
+test("createZohoRequestRateLimiter blocks second request until the window resets", async () => {
+  const limiter = createZohoRequestRateLimiter(1, 100);
+  await limiter.acquire();
+
+  const startedAt = Date.now();
+  const second = limiter.acquire();
+  const status = await Promise.race([
+    second.then(() => "released"),
+    new Promise((resolve) => setTimeout(() => resolve("blocked"), 25)),
+  ]);
+
+  assert.equal(status, "blocked");
+  await second;
+  assert.ok(Date.now() - startedAt >= 90);
 });
 
 test("requiredString trims valid values and rejects invalid input", () => {

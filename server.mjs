@@ -59,6 +59,55 @@ const zohoSessions = new Map();
 const oauthStates = new Map();
 const loginAttempts = new Map();
 
+function createZohoRequestRateLimiter(requestsPerMinute = 50, windowMs = 60_000) {
+  const timestamps = [];
+  const maxRequests = Number.isFinite(requestsPerMinute) && requestsPerMinute > 0
+    ? requestsPerMinute
+    : 50;
+
+  return {
+    async acquire() {
+      while (true) {
+        const now = Date.now();
+        const recent = timestamps.filter((time) => now - time < windowMs);
+        if (recent.length < maxRequests) {
+          recent.push(now);
+          timestamps.length = 0;
+          timestamps.push(...recent);
+          return;
+        }
+        const oldest = recent[0];
+        const waitMs = Math.max(100, oldest + windowMs - now + 50);
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
+    },
+  };
+}
+
+const zohoRequestRateLimiter = createZohoRequestRateLimiter(
+  Number.parseInt(process.env.ZOHO_REQUESTS_PER_MINUTE || "50", 10),
+);
+
+async function waitForZohoRateLimit() {
+  await zohoRequestRateLimiter.acquire();
+}
+
+async function fetchWithZohoRateLimit(url, options) {
+  await waitForZohoRateLimit();
+  let response;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    response = await fetch(url, options);
+    if (response.status !== 429) return response;
+    const retryAfter = Number(response.headers.get("retry-after"));
+    const delayMs = Number.isFinite(retryAfter)
+      ? retryAfter * 1000
+      : 1000 * (2 ** attempt) + Math.floor(Math.random() * 500);
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    await waitForZohoRateLimit();
+  }
+  return response;
+}
+
 function normalizeZohoUrl(value, pattern, name) {
   const normalized = value.replace(/\/+$/, "");
   if (!pattern.test(normalized)) {
@@ -307,7 +356,7 @@ async function exchangeAuthorizationCode(code) {
     redirect_uri: redirectUri,
     code,
   });
-  const response = await fetch(`${accountsUrl}/oauth/v2/token`, {
+  const response = await fetchWithZohoRateLimit(`${accountsUrl}/oauth/v2/token`, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: form,
@@ -337,7 +386,7 @@ async function getAccessToken(session) {
     client_secret: clientSecret,
     refresh_token: session.refreshToken,
   });
-  const response = await fetch(`${accountsUrl}/oauth/v2/token`, {
+  const response = await fetchWithZohoRateLimit(`${accountsUrl}/oauth/v2/token`, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: form,
@@ -361,7 +410,7 @@ async function getAccessToken(session) {
 
 async function zohoRequestFrom(session, baseUrl, path, options = {}) {
   const accessToken = await getAccessToken(session);
-  const response = await fetch(`${baseUrl}${path}`, {
+  const response = await fetchWithZohoRateLimit(`${baseUrl}${path}`, {
     ...options,
     headers: {
       Authorization: `Zoho-oauthtoken ${accessToken}`,
@@ -1827,6 +1876,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 }
 
 export {
+  createZohoRequestRateLimiter,
   getItemStock,
   handleCountSubmission,
   handleIssueSubmission,
