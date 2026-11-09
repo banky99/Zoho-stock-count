@@ -129,11 +129,18 @@ async function api(path, options = {}) {
       ...options.headers,
     },
   });
+  const responseText = await response.text();
   let data;
+  if (!responseText) {
+    if (!response.ok) throw new Error(`Request failed (${response.status}).`);
+    throw new Error("The server returned an empty response.");
+  }
   try {
-    data = await response.json();
+    data = JSON.parse(responseText);
   } catch {
-    throw new Error("The server returned an unreadable response.");
+    const snippet = responseText.replace(/\s+/g, " ").trim();
+    const message = snippet.length > 300 ? `${snippet.slice(0, 300)}…` : snippet;
+    throw new Error(`The server returned an unreadable response (${response.status}): ${message}`);
   }
   if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
   return data;
