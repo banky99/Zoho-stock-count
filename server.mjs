@@ -85,7 +85,7 @@ function createZohoRequestRateLimiter(requestsPerMinute = 50, windowMs = 60_000)
 }
 
 const zohoRequestRateLimiter = createZohoRequestRateLimiter(
-  Number.parseInt(process.env.ZOHO_REQUESTS_PER_MINUTE || "50", 10),
+  Number.parseInt(process.env.ZOHO_REQUESTS_PER_MINUTE || "20", 10),
 );
 
 async function waitForZohoRateLimit() {
@@ -647,7 +647,7 @@ async function prepareIssueSubmission(session, body, request = zohoRequest) {
 
   const query = new URLSearchParams({ organization_id: issue.organizationId });
   const verifiedItems = new Map();
-  await withConcurrency([...quantitiesByItem.keys()], 4, async (itemId) => {
+  await withConcurrency([...quantitiesByItem.keys()], 2, async (itemId) => {
     const data = await request(
       session,
       `/items/${encodeURIComponent(itemId)}?${query}`,
