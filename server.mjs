@@ -93,19 +93,21 @@ async function waitForZohoRateLimit() {
 }
 
 async function fetchWithZohoRateLimit(url, options) {
-  await waitForZohoRateLimit();
-  let response;
+  let lastResponse;
   for (let attempt = 0; attempt < 5; attempt++) {
-    response = await fetch(url, options);
-    if (response.status !== 429) return response;
+    await waitForZohoRateLimit();
+    const response = await fetch(url, options);
+    lastResponse = response;
+    if (![429, 502, 503, 504].includes(response.status)) {
+      return response;
+    }
     const retryAfter = Number(response.headers.get("retry-after"));
     const delayMs = Number.isFinite(retryAfter)
       ? retryAfter * 1000
       : 1000 * (2 ** attempt) + Math.floor(Math.random() * 500);
     await new Promise((resolve) => setTimeout(resolve, delayMs));
-    await waitForZohoRateLimit();
   }
-  return response;
+  return lastResponse;
 }
 
 function normalizeZohoUrl(value, pattern, name) {
@@ -418,20 +420,31 @@ async function zohoRequestFrom(session, baseUrl, path, options = {}) {
       ...options.headers,
     },
   });
+  const service = baseUrl.includes("/books/") ? "Books" : "Inventory";
+  const responseText = await response.text();
   let data;
-  try {
-    data = await response.json();
-  } catch {
-    throw new HttpError(
-      502,
-      `Zoho ${baseUrl.includes("/books/") ? "Books" : "Inventory"} returned an unreadable response for ${path.split("?")[0]} (HTTP ${response.status}).`,
-    );
+  if (responseText) {
+    try {
+      data = JSON.parse(responseText);
+    } catch {
+      const htmlSnippet = responseText.replace(/\s+/g, " ").trim();
+      const shortText = htmlSnippet.length > 220 ? `${htmlSnippet.slice(0, 220)}…` : htmlSnippet;
+      if (response.status >= 500) {
+        throw new HttpError(
+          502,
+          `Zoho ${service} temporarily failed for ${path.split("?")[0]} (HTTP ${response.status}). ${shortText}`,
+        );
+      }
+      throw new HttpError(
+        response.status === 401 ? 401 : 502,
+        `Zoho ${service} returned an unreadable response for ${path.split("?")[0]} (HTTP ${response.status}): ${shortText}`,
+      );
+    }
   }
 
-  if (!response.ok || (typeof data.code === "number" && data.code !== 0)) {
-    const service = baseUrl.includes("/books/") ? "Books" : "Inventory";
-    const zohoCode = Number.isFinite(Number(data.code)) ? `, Zoho code ${data.code}` : "";
-    const message = data.message || data.error || "Zoho rejected the request.";
+  if (!response.ok || (typeof data?.code === "number" && data.code !== 0)) {
+    const zohoCode = Number.isFinite(Number(data?.code)) ? `, Zoho code ${data.code}` : "";
+    const message = data?.message || data?.error || "Zoho rejected the request.";
     throw new HttpError(
       response.status === 401 ? 401 : 502,
       `Zoho ${service} request to ${path.split("?")[0]} failed (HTTP ${response.status}${zohoCode}): ${message}`,
