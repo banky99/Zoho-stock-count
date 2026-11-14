@@ -86,6 +86,14 @@ function createZohoRequestRateLimiter(requestsPerMinute = 50, windowMs = 60_000)
   };
 }
 
+function getRetryAfterDelayMs(value, now = Date.now()) {
+  if (value === null) return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  const retryAt = Date.parse(value);
+  return Number.isNaN(retryAt) ? null : Math.max(0, retryAt - now);
+}
+
 const zohoRequestRateLimiter = createZohoRequestRateLimiter(
   Number.parseInt(process.env.ZOHO_REQUESTS_PER_MINUTE || "20", 10),
 );
@@ -105,13 +113,11 @@ async function fetchWithZohoRateLimit(url, options, retryGatewayErrors = true) {
     if (!retryable) {
       return response;
     }
-    const retryAfterHeader = response.headers.get("retry-after");
-    const retryAfter = retryAfterHeader === null ? Number.NaN : Number(retryAfterHeader);
-    const delayMs = Number.isFinite(retryAfter) && retryAfter >= 0
-      ? retryAfter * 1000
-      : response.status === 429
+    const retryAfterDelayMs = getRetryAfterDelayMs(response.headers.get("retry-after"));
+    const delayMs = retryAfterDelayMs ??
+      (response.status === 429
         ? 60_000
-        : 1000 * (2 ** attempt) + Math.floor(Math.random() * 500);
+        : 1000 * (2 ** attempt) + Math.floor(Math.random() * 500));
     await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
   return lastResponse;
@@ -1423,7 +1429,10 @@ async function handleAuthenticatedApi(request, response, url, user) {
     const organizationId = requiredString(url.searchParams.get("organization_id") || "", "Organization ID", 100);
     const query = new URLSearchParams({ organization_id: organizationId });
     const data = await zohoRequest(zohoSession(), `/locations?${query}`);
-    sendJson(response, 200, { locations: data.locations || [] });
+    if (!Array.isArray(data.locations)) {
+      throw new HttpError(502, "Zoho returned an invalid warehouse list.");
+    }
+    sendJson(response, 200, { locations: data.locations });
     return;
   }
   if (request.method === "GET" && pathname === "/api/count-adjustment-options") {
@@ -2081,6 +2090,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 
 export {
   createZohoRequestRateLimiter,
+  getRetryAfterDelayMs,
   getItemStock,
   handleCountSubmission,
   handleIssueSubmission,

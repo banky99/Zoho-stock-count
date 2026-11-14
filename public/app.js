@@ -563,12 +563,19 @@ async function loadLocations() {
   const select = $("#location-select");
   const issueSelect = $("#issue-location-select");
   state.locations = [];
-  select.innerHTML = '<option value="">Select a warehouse…</option>';
-  issueSelect.innerHTML = '<option value="">Select a warehouse…</option>';
-  if (!organizationId) return;
+  select.innerHTML = '<option value="">Loading warehouses…</option>';
+  issueSelect.innerHTML = '<option value="">Loading warehouses…</option>';
+  if (!organizationId) {
+    select.innerHTML = '<option value="">Select an organization first.</option>';
+    issueSelect.innerHTML = '<option value="">Select an organization first.</option>';
+    return;
+  }
   const data = await api(`/api/locations?organization_id=${encodeURIComponent(organizationId)}`);
-  state.locations = (data.locations || []).filter((location) => location.status !== "inactive");
-  const options = '<option value="">Select a warehouse…</option>' + state.locations
+  state.locations = data.locations.filter((location) => location.status !== "inactive");
+  const placeholder = state.locations.length
+    ? "Select a warehouse…"
+    : "No active warehouses found.";
+  const options = `<option value="">${placeholder}</option>` + state.locations
     .map((location) => `<option value="${escapeHtml(location.location_id)}">${escapeHtml(location.location_name || "Unnamed location")}</option>`)
     .join("");
   select.innerHTML = options;

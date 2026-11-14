@@ -15,6 +15,7 @@ import {
   verifyPassword,
   withConcurrency,
   createZohoRequestRateLimiter,
+  getRetryAfterDelayMs,
 } from "./server.mjs";
 import { Persistence, PersistenceError } from "./persistence.mjs";
 
@@ -54,6 +55,14 @@ test("createZohoRequestRateLimiter blocks second request until the window resets
   assert.equal(status, "blocked");
   await second;
   assert.ok(Date.now() - startedAt >= 90);
+});
+
+test("getRetryAfterDelayMs handles seconds and HTTP dates", () => {
+  const retryAt = Date.UTC(2030, 0, 1);
+  assert.equal(getRetryAfterDelayMs("2"), 2000);
+  assert.equal(getRetryAfterDelayMs(new Date(retryAt).toUTCString(), retryAt - 5000), 5000);
+  assert.equal(getRetryAfterDelayMs(new Date(retryAt - 1000).toUTCString(), retryAt), 0);
+  assert.equal(getRetryAfterDelayMs(null), null);
 });
 
 test("requiredString trims valid values and rejects invalid input", () => {
