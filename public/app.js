@@ -142,7 +142,11 @@ async function api(path, options = {}) {
     const message = snippet.length > 300 ? `${snippet.slice(0, 300)}…` : snippet;
     throw new Error(`The server returned an unreadable response (${response.status}): ${message}`);
   }
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
+  if (!response.ok) {
+    const error = new Error(data.error || `Request failed (${response.status}).`);
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
@@ -871,6 +875,13 @@ async function initialize() {
         await prepareIssueForm();
       }
     }
+    const activeCountJobId = sessionStorage.getItem("stockcountActiveCountJobId");
+    if (activeCountJobId) {
+      void watchCountJob(activeCountJobId);
+    } else {
+      const pendingCountRequestId = sessionStorage.getItem("stockcountPendingCountRequestId");
+      if (pendingCountRequestId) void resumePendingCountJob(pendingCountRequestId);
+    }
   } catch (error) {
     setConnection(false);
     showNotice(error.message, "error");
@@ -1090,33 +1101,149 @@ async function submitCount() {
 
   const button = $("#submit-count-button");
   button.disabled = true;
-  button.textContent = "Verifying live stock…";
+  button.textContent = "Starting count…";
+  let clientRequestId = sessionStorage.getItem("stockcountPendingCountRequestId");
+  if (!clientRequestId) {
+    clientRequestId = crypto.randomUUID();
+    sessionStorage.setItem("stockcountPendingCountRequestId", clientRequestId);
+  }
+  const payload = {
+    clientRequestId,
+    organizationId,
+    locationId: $("#location-select").value,
+    date: $("#adjustment-date").value,
+    referenceNumber: $("#reference-number").value.trim(),
+    description: $("#count-description").value.trim(),
+    reportingTags,
+    customFields,
+    counted,
+  };
   try {
-    const result = await api("/api/counts", {
-      method: "POST",
-      body: JSON.stringify({
-        organizationId,
-        locationId: $("#location-select").value,
-        date: $("#adjustment-date").value,
-        referenceNumber: $("#reference-number").value.trim(),
-        description: $("#count-description").value.trim(),
-        reportingTags,
-        customFields,
-        counted,
-      }),
-    });
+    let job;
+    try {
+      job = await api("/api/counts", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    } catch (error) {
+      if (error.status && error.status < 500) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      job = await api("/api/counts", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    }
+    sessionStorage.removeItem("stockcountPendingCountRequestId");
+    sessionStorage.setItem("stockcountActiveCountJobId", job.jobId);
     $("#review-dialog").close();
-    $("#success-message").textContent = result.unchanged
-      ? result.message
-      : `${result.message}${result.changedItems ? ` ${result.changedItems} item${result.changedItems === 1 ? "" : "s"} adjusted.` : ""}${result.adjustmentId ? ` Reference: ${result.adjustmentId}.` : ""}`;
-    $("#success-dialog").showModal();
-    state.counted.clear();
+    $("#count-progress-title").textContent = "Creating your adjustment";
+    $("#count-progress-bar").max = Math.max(counted.length, 1);
+    $("#count-progress-bar").value = 0;
+    $("#count-progress-message").textContent = "Waiting to verify live stock.";
+    $("#count-progress-detail").textContent = `0 of ${counted.length} items verified.`;
+    $("#count-progress-dialog").showModal();
+    await watchCountJob(job.jobId);
   } catch (error) {
-    $("#review-dialog").close();
-    showNotice(error.message, "error");
+    if (error.status === 409) {
+      try {
+        const job = await api(
+          `/api/counts/request/${encodeURIComponent(clientRequestId)}`,
+        );
+        sessionStorage.removeItem("stockcountPendingCountRequestId");
+        sessionStorage.setItem("stockcountActiveCountJobId", job.jobId);
+        $("#review-dialog").close();
+        $("#count-progress-title").textContent = "Resuming earlier count";
+        $("#count-progress-message").textContent =
+          "A previous submission exists; the edited count was not sent.";
+        $("#count-progress-dialog").showModal();
+        await watchCountJob(job.jobId);
+        return;
+      } catch (resumeError) {
+        showNotice(resumeError.message, "error");
+        return;
+      }
+    }
+    if (error.status && error.status < 500) {
+      sessionStorage.removeItem("stockcountPendingCountRequestId");
+    }
+    showNotice(
+      error.status && error.status < 500
+        ? error.message
+        : `${error.message} The submission may have been accepted; retry this same count to safely retrieve its status.`,
+      "error",
+    );
   } finally {
     button.disabled = false;
     button.innerHTML = 'Create adjustment <span aria-hidden="true">→</span>';
+  }
+}
+
+async function resumePendingCountJob(clientRequestId) {
+  try {
+    const job = await api(
+      `/api/counts/request/${encodeURIComponent(clientRequestId)}`,
+    );
+    sessionStorage.removeItem("stockcountPendingCountRequestId");
+    sessionStorage.setItem("stockcountActiveCountJobId", job.jobId);
+    void watchCountJob(job.jobId);
+  } catch (error) {
+    if (error.status === 404) {
+      sessionStorage.removeItem("stockcountPendingCountRequestId");
+      return;
+    }
+    showNotice(`Could not check the previous count submission: ${error.message}`, "warning");
+  }
+}
+
+async function watchCountJob(jobId) {
+  const dialog = $("#count-progress-dialog");
+  if (!dialog.open) dialog.showModal();
+  while (true) {
+    let job;
+    try {
+      job = await api(`/api/counts/${encodeURIComponent(jobId)}`);
+    } catch (error) {
+      if ([401, 403, 404].includes(error.status)) {
+        sessionStorage.removeItem("stockcountActiveCountJobId");
+        dialog.close();
+        showNotice(error.message, "error");
+        return;
+      }
+      $("#count-progress-message").textContent = "Connection interrupted; checking the count status again.";
+      $("#count-progress-detail").textContent = error.message;
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+      continue;
+    }
+
+    $("#count-progress-message").textContent = job.stage;
+    $("#count-progress-bar").max = Math.max(job.progressTotal, 1);
+    $("#count-progress-bar").value = job.progressCurrent;
+    $("#count-progress-detail").textContent =
+      `${job.progressCurrent} of ${job.progressTotal} items verified.`;
+
+    if (job.status === "completed") {
+      sessionStorage.removeItem("stockcountActiveCountJobId");
+      dialog.close();
+      const result = job.result;
+      $("#success-message").textContent = result.unchanged
+        ? result.message
+        : `${result.message}${result.changedItems ? ` ${result.changedItems} item${result.changedItems === 1 ? "" : "s"} adjusted.` : ""}${result.adjustmentId ? ` Reference: ${result.adjustmentId}.` : ""}`;
+      $("#success-dialog").showModal();
+      state.counted.clear();
+      return;
+    }
+    if (job.status === "failed" || job.status === "uncertain") {
+      sessionStorage.removeItem("stockcountActiveCountJobId");
+      dialog.close();
+      showNotice(
+        job.status === "uncertain"
+          ? `${job.error} Do not retry until you confirm in Zoho whether the adjustment was created.`
+          : job.error,
+        "error",
+      );
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5000));
   }
 }
 

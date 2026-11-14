@@ -5,7 +5,7 @@ services:
     plan: free
     buildCommand: npm ci --ignore-scripts --no-audit --no-fund
     startCommand: npm start
-    healthCheckPath: /api/status
+    healthCheckPath: /healthz
     autoDeploy: true
     envVars:
       - key: NODE_ENV

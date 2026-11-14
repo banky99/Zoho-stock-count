@@ -334,6 +334,13 @@
       <div class="review-warning"><span>i</span><p>This creates a quantity adjustment for the selected warehouse and uses each item's configured purchase/COGS account as the adjustment offset. Zoho uses the item's inventory asset account for the balancing entry. No separate journal is created.</p></div>
       <div class="dialog-actions"><button class="secondary-button" id="cancel-review-button" type="button">Back to count</button><button class="primary-button" id="submit-count-button" type="button">Create adjustment <span aria-hidden="true">→</span></button></div>
     </dialog>
+    <dialog class="results-dialog" id="count-progress-dialog" aria-labelledby="count-progress-title">
+      <span class="dialog-kicker">STOCK COUNT</span>
+      <h2 id="count-progress-title">Creating your adjustment</h2>
+      <p id="count-progress-message">Waiting to verify live stock.</p>
+      <progress id="count-progress-bar" max="1" value="0"></progress>
+      <small id="count-progress-detail">Keep this page open to follow the count.</small>
+    </dialog>
     <dialog class="review-dialog" id="issue-review-dialog" aria-labelledby="issue-review-title">
       <form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Close issue review">×</button></form>
       <div class="dialog-heading">

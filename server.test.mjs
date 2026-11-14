@@ -123,6 +123,7 @@ test("count submission rejects more than 1,000 items", async () => {
 
 test("count submission applies description, custom fields, and reporting tags", async () => {
   let postedAdjustment;
+  const progress = [];
   const request = async (_session, path, options = {}) => {
     if (path.startsWith("/items/item-1?")) {
       return {
@@ -174,9 +175,14 @@ test("count submission applies description, custom fields, and reporting tags", 
     customFields: [{ fieldId: "field-1", value: "Cycle count" }],
     reportingTags: [{ tagId: "tag-1", optionId: "option-1" }],
     counted: [{ itemId: "item-1", counted: 5 }],
-  }, request);
+  }, request, {
+    onProgress: () => progress.push("verified"),
+    onPosting: () => progress.push("posting"),
+    onPosted: () => progress.push("posted"),
+  });
 
   assert.equal(result.adjustmentId, "adjustment-1");
+  assert.deepEqual(progress, ["verified", "posting", "posted"]);
   assert.equal(postedAdjustment.description, "Annual warehouse count");
   assert.deepEqual(postedAdjustment.custom_fields, [{
     customfield_id: "field-1",

@@ -25,7 +25,7 @@ Neon connection URLs enable TLS through their `sslmode` parameter. The app prese
 
 ## Count inventory
 
-Choose an organization and one warehouse, search or load items, and enter physical quantities for the items you counted. Counts cannot be submitted without a warehouse. Select **Review count** to inspect the summary, enter an adjustment description and reference, and set any enabled reporting tags or custom fields before posting. The server fetches current item stock from Zoho again and creates an adjustment only for quantities that differ. If Zoho cannot verify a selected item's current stock at the warehouse, the entire adjustment is stopped and an error is shown.
+Choose an organization and one warehouse, search or load items, and enter physical quantities for the items you counted. Counts cannot be submitted without a warehouse. Select **Review count** to inspect the summary, enter an adjustment description and reference, and set any enabled reporting tags or custom fields before posting. Submission creates a persistent background job and shows verification progress, so a large count does not need to hold one browser request open. The server fetches current item stock from Zoho again and creates an adjustment only for quantities that differ. If Zoho cannot verify a selected item's current stock at the warehouse, the entire adjustment is stopped and an error is shown. If the server restarts during Zoho posting, the job is marked uncertain; check Zoho before retrying to avoid a duplicate adjustment.
 
 ## Issue inventory
 
@@ -49,7 +49,7 @@ If a Zoho posting result is uncertain, the request is locked to prevent an accid
 
 The app creates Zoho Inventory quantity adjustments with the selected warehouse on the adjustment lines and each item's configured purchase/COGS account as the adjustment offset (`adjustment_account_id`). Zoho uses the item's inventory asset account for the balancing entry. No separate Zoho Books journal is created. If any counted item has no purchase/COGS account, the adjustment is stopped before posting.
 
-Counts are held in the current browser session and are not persisted. PostgreSQL persists accounts, sessions, encrypted Zoho refresh tokens, issue history, audit events, and uploaded files. Access tokens remain in server memory and are refreshed from the stored token when needed.
+Unsubmitted staged counts are held in the current browser session and are not persisted. Submitted count jobs and results are persisted in PostgreSQL, alongside accounts, sessions, encrypted Zoho refresh tokens, issue history, audit events, and uploaded files. Access tokens remain in server memory and are refreshed from the stored token when needed.
 
 ## Render deployment
 
@@ -59,7 +59,7 @@ Counts are held in the current browser session and are not persisted. PostgreSQL
 4. Add the HTTPS callback URL to the Zoho OAuth client's authorized redirect URIs. Keep the Accounts URL and API domain in the Zoho data center used by your account.
 5. Deploy, visit the service URL, sign in with the bootstrap admin account, and connect Zoho. Remove the bootstrap password from the service environment after the first account is created. Start the OAuth connection from the deployed app so Zoho returns to the correct callback.
 
-The web service uses Render's free plan in this starter blueprint; it may sleep between requests, but PostgreSQL and encrypted Zoho refresh tokens persist across restarts. For higher availability, choose an always-on web-service plan. Back up PostgreSQL and retain the encryption key before production use.
+The web service uses Render's free plan in this starter blueprint; it may sleep between requests, but PostgreSQL and encrypted Zoho refresh tokens persist across restarts. The scheduled GitHub Actions workflow pings `/healthz` every 10 minutes to reduce idle sleep; it must be on the default GitHub branch with Actions enabled. This is best-effort, and Render may still restart a free service. Keeping it awake this way uses nearly all of the workspace's 750 free instance hours each month. For higher availability, choose an always-on web-service plan. Back up PostgreSQL and retain the encryption key before production use.
 
 ## Commands
 

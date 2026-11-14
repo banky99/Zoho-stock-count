@@ -58,6 +58,8 @@ const configurableRoles = ["requester", "approver", "storekeeper"];
 const zohoSessions = new Map();
 const oauthStates = new Map();
 const loginAttempts = new Map();
+let countJobWorkerRunning = false;
+let countJobWorkerRequested = false;
 
 function createZohoRequestRateLimiter(requestsPerMinute = 50, windowMs = 60_000) {
   const timestamps = [];
@@ -92,13 +94,15 @@ async function waitForZohoRateLimit() {
   await zohoRequestRateLimiter.acquire();
 }
 
-async function fetchWithZohoRateLimit(url, options) {
+async function fetchWithZohoRateLimit(url, options, retryGatewayErrors = true) {
   let lastResponse;
   for (let attempt = 0; attempt < 5; attempt++) {
     await waitForZohoRateLimit();
     const response = await fetch(url, options);
     lastResponse = response;
-    if (![429, 502, 503, 504].includes(response.status)) {
+    const retryable = response.status === 429 ||
+      (retryGatewayErrors && [502, 503, 504].includes(response.status));
+    if (!retryable) {
       return response;
     }
     const retryAfter = Number(response.headers.get("retry-after"));
@@ -304,9 +308,10 @@ async function readJsonBody(request, maxSize = 12_000_000) {
 }
 
 class HttpError extends Error {
-  constructor(statusCode, message) {
+  constructor(statusCode, message, { uncertain = false } = {}) {
     super(message);
     this.statusCode = statusCode;
+    this.uncertain = uncertain;
   }
 }
 
@@ -412,14 +417,22 @@ async function getAccessToken(session) {
 
 async function zohoRequestFrom(session, baseUrl, path, options = {}) {
   const accessToken = await getAccessToken(session);
-  const response = await fetchWithZohoRateLimit(`${baseUrl}${path}`, {
-    ...options,
-    headers: {
-      Authorization: `Zoho-oauthtoken ${accessToken}`,
-      ...(options.body ? { "Content-Type": "application/json" } : {}),
-      ...options.headers,
-    },
-  });
+  const method = String(options.method || "GET").toUpperCase();
+  const mutating = ["POST", "PUT", "PATCH", "DELETE"].includes(method);
+  let response;
+  try {
+    response = await fetchWithZohoRateLimit(`${baseUrl}${path}`, {
+      ...options,
+      headers: {
+        Authorization: `Zoho-oauthtoken ${accessToken}`,
+        ...(options.body ? { "Content-Type": "application/json" } : {}),
+        ...options.headers,
+      },
+    }, !mutating);
+  } catch (error) {
+    if (mutating) error.uncertain = true;
+    throw error;
+  }
   const service = baseUrl.includes("/books/") ? "Books" : "Inventory";
   const responseText = await response.text();
   let data;
@@ -433,11 +446,13 @@ async function zohoRequestFrom(session, baseUrl, path, options = {}) {
         throw new HttpError(
           502,
           `Zoho ${service} temporarily failed for ${path.split("?")[0]} (HTTP ${response.status}). ${shortText}`,
+          { uncertain: mutating },
         );
       }
       throw new HttpError(
         response.status === 401 ? 401 : 502,
         `Zoho ${service} returned an unreadable response for ${path.split("?")[0]} (HTTP ${response.status}): ${shortText}`,
+        { uncertain: mutating && response.ok },
       );
     }
   }
@@ -448,6 +463,7 @@ async function zohoRequestFrom(session, baseUrl, path, options = {}) {
     throw new HttpError(
       response.status === 401 ? 401 : 502,
       `Zoho ${service} request to ${path.split("?")[0]} failed (HTTP ${response.status}${zohoCode}): ${message}`,
+      { uncertain: mutating && response.status >= 500 },
     );
   }
   return data;
@@ -959,7 +975,7 @@ async function getCountAdjustmentOptions(session, organizationId, request = zoho
   return normalizeCountAdjustmentOptions(fieldsData, tagsData, new Map(tagOptions));
 }
 
-async function handleCountSubmission(session, body, request = zohoRequest) {
+function normalizeCountSubmission(body) {
   const organizationId = requiredString(body.organizationId, "Organization ID", 100);
   const locationId =
     body.locationId === "" || body.locationId == null
@@ -998,7 +1014,21 @@ async function handleCountSubmission(session, body, request = zohoRequest) {
   if (uniqueItemIds.size !== submitted.length) {
     throw new HttpError(400, "An item can only be included once in a count.");
   }
+  return { organizationId, locationId, date, referenceNumber, description, submitted };
+}
 
+async function handleCountSubmission(
+  session,
+  body,
+  request = zohoRequest,
+  {
+    onProgress = async () => {},
+    onPosting = async () => {},
+    onPosted = async () => {},
+  } = {},
+) {
+  const { organizationId, locationId, date, referenceNumber, description, submitted } =
+    normalizeCountSubmission(body);
   const verified = await withConcurrency(submitted, 4, async (entry) => {
     const query = new URLSearchParams({ organization_id: organizationId });
     const data = await request(
@@ -1016,6 +1046,7 @@ async function handleCountSubmission(session, body, request = zohoRequest) {
         `Zoho did not provide current stock for ${item.name || entry.itemId} at the selected location. No adjustment was made.`,
       );
     }
+    await onProgress();
     return {
       item_id: entry.itemId,
       name: item.name,
@@ -1120,17 +1151,95 @@ async function handleCountSubmission(session, body, request = zohoRequest) {
       ...(reportingTags.length ? { tags: reportingTags } : {}),
     })),
   };
+  await onPosting();
   const result = await request(
     session,
     `/inventoryadjustments?${query}`,
     { method: "POST", body: JSON.stringify(adjustment) },
   );
+  await onPosted();
 
   return {
     unchanged: false,
     adjustmentId: result.inventory_adjustment?.inventory_adjustment_id,
     message: result.message || "Inventory adjustment created.",
     changedItems: lineItems.length,
+  };
+}
+
+function startCountJobWorker() {
+  if (countJobWorkerRunning) {
+    countJobWorkerRequested = true;
+    return;
+  }
+  countJobWorkerRunning = true;
+  void (async () => {
+    try {
+      while (true) {
+        countJobWorkerRequested = false;
+        const job = await persistence.claimNextCountJob();
+        if (!job) {
+          if (countJobWorkerRequested) continue;
+          break;
+        }
+        await processCountJob(job);
+      }
+    } catch (error) {
+      console.error("Stock count worker failed:", error);
+    } finally {
+      countJobWorkerRunning = false;
+      if (countJobWorkerRequested) startCountJobWorker();
+    }
+  })();
+}
+
+async function processCountJob(job) {
+  let posting = false;
+  let posted = false;
+  try {
+    const user = await persistence.getUserById(job.created_by);
+    if (!user?.active) {
+      throw new HttpError(401, "The account that submitted this count is no longer active.");
+    }
+    const result = await handleCountSubmission(
+      requireSession(user),
+      job.payload,
+      zohoRequest,
+      {
+        onProgress: () => persistence.incrementCountJobProgress(job.id),
+        onPosting: async () => {
+          await persistence.setCountJobStage(job.id, "posting", "Creating Zoho adjustment");
+          posting = true;
+        },
+        onPosted: async () => {
+          posted = true;
+        },
+      },
+    );
+    await persistence.completeCountJob(job.id, result);
+  } catch (error) {
+    const status = posting && (error.uncertain || posted) ? "uncertain" : "failed";
+    try {
+      await persistence.failCountJob(
+        job.id,
+        status,
+        String(error.message || error).slice(0, 2000),
+      );
+    } catch (persistenceError) {
+      console.error("Could not save stock count job failure:", persistenceError);
+    }
+  }
+}
+
+function publicCountJob(job) {
+  return {
+    jobId: job.id,
+    status: job.status,
+    stage: job.stage,
+    progressCurrent: job.progress_current,
+    progressTotal: job.progress_total,
+    result: job.result,
+    error: job.error,
   };
 }
 
@@ -1400,6 +1509,26 @@ async function handleAuthenticatedApi(request, response, url, user) {
     sendCsv(response, `zoho-items-${new Date().toISOString().slice(0, 10)}.csv`, itemCsv(items));
     return;
   }
+  const countJobMatch = pathname.match(/^\/api\/counts\/([a-f0-9-]{36})$/i);
+  const countRequestMatch = pathname.match(/^\/api\/counts\/request\/([a-zA-Z0-9-]{1,100})$/);
+  if (request.method === "GET" && countRequestMatch) {
+    await requireSectionAccess(user, "stockCount");
+    requireRole(user, ["admin", "storekeeper"]);
+    const job = await persistence.getCountJobByRequestId(user.id, countRequestMatch[1]);
+    if (!job) throw new HttpError(404, "Stock count submission not found.");
+    sendJson(response, 200, publicCountJob(job));
+    return;
+  }
+  if (request.method === "GET" && countJobMatch) {
+    await requireSectionAccess(user, "stockCount");
+    requireRole(user, ["admin", "storekeeper"]);
+    const job = await persistence.getCountJob(countJobMatch[1]);
+    if (!job || (job.created_by !== user.id && user.role !== "admin")) {
+      throw new HttpError(404, "Stock count job not found.");
+    }
+    sendJson(response, 200, publicCountJob(job));
+    return;
+  }
   if (request.method === "POST" && pathname === "/api/counts") {
     await requireSectionAccess(user, "stockCount");
     requireRole(user, ["admin", "storekeeper"]);
@@ -1407,7 +1536,25 @@ async function handleAuthenticatedApi(request, response, url, user) {
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       throw new HttpError(400, "Request body must be a JSON object.");
     }
-    sendJson(response, 200, await handleCountSubmission(zohoSession(), body));
+    normalizeCountSubmission(body);
+    const clientRequestId = requiredString(
+      String(body.clientRequestId || ""),
+      "Count submission ID",
+      100,
+    );
+    if (!/^[a-zA-Z0-9-]+$/.test(clientRequestId)) {
+      throw new HttpError(400, "Count submission ID is invalid.");
+    }
+    const job = await persistence.createCountJob({
+      userId: user.id,
+      clientRequestId,
+      payload: body,
+    });
+    sendJson(response, 202, {
+      jobId: job.id,
+      status: job.status,
+    });
+    if (job.status === "queued") startCountJobWorker();
     return;
   }
 
@@ -1702,6 +1849,10 @@ async function handleAuthenticatedApi(request, response, url, user) {
 async function handleRequest(request, response) {
   const url = new URL(request.url, `http://${request.headers.host || "localhost"}`);
   try {
+    if (request.method === "GET" && url.pathname === "/healthz") {
+      sendJson(response, 200, { status: "ok" });
+      return;
+    }
     if (request.method === "GET" && url.pathname === "/api/status") {
       const user = await findAuthenticatedUser(request);
       const sections = user ? await persistence.getRoleSectionAccess(user.role) : {};
@@ -1877,6 +2028,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     }
     server.listen(port, () => {
       console.log(`Agile StockFlow for Zoho Inventory is running at http://localhost:${port}`);
+      startCountJobWorker();
       if (!clientId || !clientSecret) {
         console.log("Add Zoho OAuth credentials to .env to connect your Inventory account.");
       }
