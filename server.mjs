@@ -105,10 +105,13 @@ async function fetchWithZohoRateLimit(url, options, retryGatewayErrors = true) {
     if (!retryable) {
       return response;
     }
-    const retryAfter = Number(response.headers.get("retry-after"));
-    const delayMs = Number.isFinite(retryAfter)
+    const retryAfterHeader = response.headers.get("retry-after");
+    const retryAfter = retryAfterHeader === null ? Number.NaN : Number(retryAfterHeader);
+    const delayMs = Number.isFinite(retryAfter) && retryAfter >= 0
       ? retryAfter * 1000
-      : 1000 * (2 ** attempt) + Math.floor(Math.random() * 500);
+      : response.status === 429
+        ? 60_000
+        : 1000 * (2 ** attempt) + Math.floor(Math.random() * 500);
     await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
   return lastResponse;
@@ -860,6 +863,31 @@ async function fetchAllInventoryItems(session, organizationId) {
   throw new HttpError(502, "Zoho returned more inventory pages than the app can export safely.");
 }
 
+async function fetchCountItemSummaries(session, organizationId, itemIds, request) {
+  const remainingIds = new Set(itemIds);
+  const items = new Map();
+  for (let page = 1; page <= 1000; page++) {
+    const query = new URLSearchParams({
+      organization_id: organizationId,
+      page: String(page),
+      per_page: "200",
+    });
+    const data = await request(session, `/items?${query}`);
+    if (!Array.isArray(data.items)) {
+      throw new HttpError(502, "Zoho returned an invalid item list during count verification.");
+    }
+    for (const item of data.items) {
+      const itemId = String(item.item_id || "");
+      if (remainingIds.has(itemId)) {
+        items.set(itemId, item);
+        remainingIds.delete(itemId);
+      }
+    }
+    if (remainingIds.size === 0 || !data.page_context?.has_more_page) return items;
+  }
+  throw new HttpError(502, "Zoho returned more inventory pages than the app can verify safely.");
+}
+
 function sendCsv(response, filename, csv) {
   response.writeHead(200, {
     "Content-Type": "text/csv; charset=utf-8",
@@ -1029,13 +1057,24 @@ async function handleCountSubmission(
 ) {
   const { organizationId, locationId, date, referenceNumber, description, submitted } =
     normalizeCountSubmission(body);
-  const verified = await withConcurrency(submitted, 4, async (entry) => {
-    const query = new URLSearchParams({ organization_id: organizationId });
-    const data = await request(
+  const itemSummaries = submitted.length > 1
+    ? await fetchCountItemSummaries(
       session,
-      `/items/${encodeURIComponent(entry.itemId)}?${query}`,
-    );
-    const item = data.item;
+      organizationId,
+      submitted.map((entry) => entry.itemId),
+      request,
+    )
+    : new Map();
+  const verified = await withConcurrency(submitted, 4, async (entry) => {
+    let item = itemSummaries.get(entry.itemId);
+    if (!item || getItemStock(item, locationId) === null) {
+      const query = new URLSearchParams({ organization_id: organizationId });
+      const data = await request(
+        session,
+        `/items/${encodeURIComponent(entry.itemId)}?${query}`,
+      );
+      item = data.item;
+    }
     if (!item || item.item_type !== "inventory" || item.track_inventory === false) {
       throw new HttpError(400, `Item ${entry.itemId} is not a tracked inventory item.`);
     }

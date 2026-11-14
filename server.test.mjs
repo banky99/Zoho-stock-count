@@ -244,6 +244,58 @@ test("count submission proceeds when Zoho has no reporting tags configured", asy
   assert.equal(postedAdjustment.line_items[0].tags, undefined);
 });
 
+test("count submission bulk-loads current stock before falling back to item details", async () => {
+  const paths = [];
+  let postedAdjustment;
+  const request = async (_session, path, options = {}) => {
+    paths.push(path);
+    if (path.startsWith("/items?")) {
+      return {
+        items: [
+          {
+            item_id: "item-1",
+            name: "Widget",
+            item_type: "inventory",
+            track_inventory: true,
+            purchase_account_id: "cogs-1",
+            locations: [{ location_id: "warehouse-1", location_stock_on_hand: "2" }],
+          },
+          {
+            item_id: "item-2",
+            name: "Gadget",
+            item_type: "inventory",
+            track_inventory: true,
+            purchase_account_id: "cogs-1",
+            locations: [{ location_id: "warehouse-1", location_stock_on_hand: "4" }],
+          },
+        ],
+        page_context: { has_more_page: false },
+      };
+    }
+    if (path.startsWith("/settings/fields?")) return { fields: [] };
+    if (path.startsWith("/reportingtags?")) return {};
+    if (path.startsWith("/inventoryadjustments?")) {
+      postedAdjustment = JSON.parse(options.body);
+      return { inventory_adjustment: { inventory_adjustment_id: "adjustment-1" } };
+    }
+    throw new Error(`Unexpected Zoho request: ${path}`);
+  };
+  const result = await handleCountSubmission({}, {
+    organizationId: "org-1",
+    locationId: "warehouse-1",
+    date: "2026-10-18",
+    counted: [
+      { itemId: "item-1", counted: 3 },
+      { itemId: "item-2", counted: 4 },
+    ],
+  }, request);
+
+  assert.equal(result.changedItems, 1);
+  assert.equal(paths.filter((path) => path.startsWith("/items?")).length, 1);
+  assert.equal(paths.some((path) => path.startsWith("/items/item-")), false);
+  assert.equal(postedAdjustment.line_items[0].item_id, "item-1");
+});
+
 test("unchanged count does not require adjustment-only settings", async () => {
   let calls = 0;
   const request = async (_session, path) => {
