@@ -102,22 +102,27 @@ async function waitForZohoRateLimit() {
   await zohoRequestRateLimiter.acquire();
 }
 
-async function fetchWithZohoRateLimit(url, options, retryGatewayErrors = true) {
+async function fetchWithZohoRateLimit(url, options = {}, retryGatewayErrors = true) {
   let lastResponse;
-  for (let attempt = 0; attempt < 5; attempt++) {
+  const maxAttempts = 3;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     await waitForZohoRateLimit();
-    const response = await fetch(url, options);
+    const response = await fetch(url, {
+      ...options,
+      signal: options.signal || AbortSignal.timeout(30_000),
+    });
     lastResponse = response;
-    const retryable = response.status === 429 ||
-      (retryGatewayErrors && [502, 503, 504].includes(response.status));
-    if (!retryable) {
+    if (response.status === 429) {
+      const retryAfterDelayMs = getRetryAfterDelayMs(response.headers.get("retry-after"));
+      if (retryAfterDelayMs !== null && retryAfterDelayMs <= 5_000 && attempt < maxAttempts - 1) {
+        await new Promise((resolve) => setTimeout(resolve, retryAfterDelayMs));
+        continue;
+      }
       return response;
     }
-    const retryAfterDelayMs = getRetryAfterDelayMs(response.headers.get("retry-after"));
-    const delayMs = retryAfterDelayMs ??
-      (response.status === 429
-        ? 60_000
-        : 1000 * (2 ** attempt) + Math.floor(Math.random() * 500));
+    if (!retryGatewayErrors || ![502, 503, 504].includes(response.status)) return response;
+    if (attempt === maxAttempts - 1) return response;
+    const delayMs = 1000 * (2 ** attempt) + Math.floor(Math.random() * 500);
     await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
   return lastResponse;
@@ -426,6 +431,7 @@ async function getAccessToken(session) {
 
 async function zohoRequestFrom(session, baseUrl, path, options = {}) {
   const accessToken = await getAccessToken(session);
+  const service = baseUrl.includes("/books/") ? "Books" : "Inventory";
   const method = String(options.method || "GET").toUpperCase();
   const mutating = ["POST", "PUT", "PATCH", "DELETE"].includes(method);
   let response;
@@ -439,10 +445,16 @@ async function zohoRequestFrom(session, baseUrl, path, options = {}) {
       },
     }, !mutating);
   } catch (error) {
+    if (error?.name === "TimeoutError") {
+      throw new HttpError(
+        504,
+        `Zoho ${service} request timed out. Please try again.`,
+        { uncertain: mutating },
+      );
+    }
     if (mutating) error.uncertain = true;
     throw error;
   }
-  const service = baseUrl.includes("/books/") ? "Books" : "Inventory";
   const responseText = await response.text();
   let data;
   if (responseText) {
@@ -464,6 +476,17 @@ async function zohoRequestFrom(session, baseUrl, path, options = {}) {
         { uncertain: mutating && response.ok },
       );
     }
+  }
+
+  if (response.status === 429) {
+    const retryAfterDelayMs = getRetryAfterDelayMs(response.headers.get("retry-after"));
+    const retryMessage = retryAfterDelayMs === null
+      ? "Try again shortly."
+      : `Try again in about ${Math.ceil(retryAfterDelayMs / 1000)} seconds.`;
+    throw new HttpError(
+      429,
+      data?.message || `Zoho ${service} is rate-limiting requests. ${retryMessage}`,
+    );
   }
 
   if (!response.ok || (typeof data?.code === "number" && data.code !== 0)) {
@@ -2090,6 +2113,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 
 export {
   createZohoRequestRateLimiter,
+  fetchWithZohoRateLimit,
   getRetryAfterDelayMs,
   getItemStock,
   handleCountSubmission,

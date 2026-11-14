@@ -15,6 +15,7 @@ import {
   verifyPassword,
   withConcurrency,
   createZohoRequestRateLimiter,
+  fetchWithZohoRateLimit,
   getRetryAfterDelayMs,
 } from "./server.mjs";
 import { Persistence, PersistenceError } from "./persistence.mjs";
@@ -63,6 +64,19 @@ test("getRetryAfterDelayMs handles seconds and HTTP dates", () => {
   assert.equal(getRetryAfterDelayMs(new Date(retryAt).toUTCString(), retryAt - 5000), 5000);
   assert.equal(getRetryAfterDelayMs(new Date(retryAt - 1000).toUTCString(), retryAt), 0);
   assert.equal(getRetryAfterDelayMs(null), null);
+});
+
+test("fetchWithZohoRateLimit returns a 429 without Retry-After instead of waiting", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("rate limited", { status: 429 });
+  try {
+    const startedAt = Date.now();
+    const response = await fetchWithZohoRateLimit("https://example.test");
+    assert.equal(response.status, 429);
+    assert.ok(Date.now() - startedAt < 500);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("requiredString trims valid values and rejects invalid input", () => {
