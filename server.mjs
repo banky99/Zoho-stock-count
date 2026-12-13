@@ -57,9 +57,49 @@ const configurableRoles = ["requester", "approver", "storekeeper"];
 
 const zohoSessions = new Map();
 const oauthStates = new Map();
-const loginAttempts = new Map();
 let countJobWorkerRunning = false;
 let countJobWorkerRequested = false;
+
+function createLoginAttemptLimiter(maxAttempts = 10, windowMs = 15 * 60 * 1000) {
+  const attempts = new Map();
+
+  function getCount(key, now) {
+    const entry = attempts.get(key);
+    if (!entry) return 0;
+    if (entry.resetAt <= now) {
+      attempts.delete(key);
+      return 0;
+    }
+    return entry.count;
+  }
+
+  function increment(key, now) {
+    const entry = attempts.get(key);
+    if (!entry || entry.resetAt <= now) {
+      attempts.set(key, { count: 1, resetAt: now + windowMs });
+      return;
+    }
+    entry.count += 1;
+  }
+
+  return {
+    isBlocked(address, email = "", now = Date.now()) {
+      const addressCount = getCount(`ip:${address}`, now);
+      const emailCount = email ? getCount(`account:${email}`, now) : 0;
+      return addressCount >= maxAttempts || emailCount >= maxAttempts;
+    },
+    recordFailure(address, email = "", now = Date.now()) {
+      increment(`ip:${address}`, now);
+      if (email) increment(`account:${email}`, now);
+    },
+    reset(address, email = "") {
+      attempts.delete(`ip:${address}`);
+      if (email) attempts.delete(`account:${email}`);
+    },
+  };
+}
+
+const loginAttempts = createLoginAttemptLimiter();
 
 function createZohoRequestRateLimiter(requestsPerMinute = 50, windowMs = 60_000) {
   const timestamps = [];
@@ -1945,13 +1985,11 @@ async function handleRequest(request, response) {
     if (request.method === "POST" && url.pathname === "/api/login") {
       const address = request.socket.remoteAddress || "unknown";
       const now = Date.now();
-      const attempts = loginAttempts.get(address);
-      if (attempts && attempts.resetAt <= now) loginAttempts.delete(address);
-      if (loginAttempts.get(address)?.count >= 10) {
-        throw new HttpError(429, "Too many sign-in attempts. Wait 15 minutes and try again.");
-      }
       const body = await readJsonBody(request, 32_000);
       const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+      if (loginAttempts.isBlocked(address, email, now)) {
+        throw new HttpError(429, "Too many sign-in attempts. Wait 15 minutes and try again.");
+      }
       const password = typeof body?.password === "string" ? body.password : "";
       const user = email ? await persistence.getUserByEmail(email) : null;
       const valid = await verifyPassword(
@@ -1959,14 +1997,10 @@ async function handleRequest(request, response) {
         user?.password_hash || `scrypt$00000000000000000000000000000000$${"0".repeat(128)}`,
       );
       if (!user || !user.active || !valid) {
-        const current = loginAttempts.get(address);
-        loginAttempts.set(address, {
-          count: (current?.count || 0) + 1,
-          resetAt: current?.resetAt > now ? current.resetAt : now + 15 * 60 * 1000,
-        });
+        loginAttempts.recordFailure(address, email, now);
         throw new HttpError(401, "Email or password is incorrect.");
       }
-      loginAttempts.delete(address);
+      loginAttempts.reset(address, email, now);
       const token = randomBytes(32).toString("hex");
       await persistence.createSession(
         hashToken(token),
@@ -2113,6 +2147,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 
 export {
   createZohoRequestRateLimiter,
+  createLoginAttemptLimiter,
   fetchWithZohoRateLimit,
   getRetryAfterDelayMs,
   getItemStock,

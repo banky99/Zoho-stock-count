@@ -171,6 +171,12 @@ export class Persistence {
           error = 'The server restarted while Zoho was creating the adjustment. Check Zoho before retrying to avoid a duplicate.',
           updated_at = NOW()
       WHERE status = 'posting';
+      UPDATE inventory_issues
+      SET status = 'posting_failed',
+          issued_by = NULL,
+          posting_error = 'The server restarted while Zoho was creating this stock issue. Check Zoho before retrying to avoid a duplicate.',
+          updated_at = NOW()
+      WHERE status = 'posting';
     `);
     for (const [role, settings] of Object.entries(defaultSectionAccess)) {
       await this.pool.query(

@@ -15,6 +15,7 @@ import {
   verifyPassword,
   withConcurrency,
   createZohoRequestRateLimiter,
+  createLoginAttemptLimiter,
   fetchWithZohoRateLimit,
   getRetryAfterDelayMs,
 } from "./server.mjs";
@@ -56,6 +57,24 @@ test("createZohoRequestRateLimiter blocks second request until the window resets
   assert.equal(status, "blocked");
   await second;
   assert.ok(Date.now() - startedAt >= 90);
+});
+
+test("login attempt limiting applies independently by IP and account", () => {
+  const limiter = createLoginAttemptLimiter(10, 60_000);
+  const now = Date.now();
+
+  for (let attempt = 0; attempt < 9; attempt++) {
+    limiter.recordFailure("shared-ip", "one@example.com", now);
+  }
+  assert.equal(limiter.isBlocked("shared-ip", "another@example.com", now), false);
+  limiter.recordFailure("different-ip", "one@example.com", now);
+  assert.equal(limiter.isBlocked("different-ip", "one@example.com", now), true);
+
+  limiter.reset("different-ip", "one@example.com", now);
+  assert.equal(limiter.isBlocked("different-ip", "one@example.com", now), false);
+
+  limiter.recordFailure("shared-ip", "another@example.com", now);
+  assert.equal(limiter.isBlocked("shared-ip", "another@example.com", now), true);
 });
 
 test("getRetryAfterDelayMs handles seconds and HTTP dates", () => {
@@ -536,6 +555,24 @@ test("approval routing resolves cost center before department and excludes the r
   assert.deepEqual(captured.values, ["requester-1", "cc-10", "research"]);
   assert.match(captured.sql, /ORDER BY CASE r\.match_type WHEN 'cost_center' THEN 0 ELSE 1 END/);
   assert.match(captured.sql, /u\.id <> \$1/);
+});
+
+test("startup reconciliation locks interrupted inventory issue postings", async () => {
+  const queries = [];
+  const persistence = new Persistence({
+    async query(sql) {
+      queries.push(sql);
+      return { rows: [] };
+    },
+  });
+
+  await persistence.initialize();
+
+  assert.ok(queries.some((sql) =>
+    sql.includes("SET status = 'posting_failed'") &&
+    sql.includes("WHERE status = 'posting'"),
+  ));
+  assert.ok(queries.some((sql) => sql.includes("Check Zoho before retrying")));
 });
 
 test("role section defaults preserve least-privilege app access and admins retain all sections", async () => {
