@@ -12,12 +12,11 @@ import { createServer } from "node:http";
 import { extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { stringifyCsv } from "./public/csv.js";
 import { Persistence } from "./persistence.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const publicRoot = resolve(root, "public");
-const port = Number(process.env.PORT || 3000);
+const port = Number(process.env.PORT || 10000);
 const clientId = process.env.ZOHO_CLIENT_ID?.trim();
 const clientSecret = process.env.ZOHO_CLIENT_SECRET?.trim();
 const bootstrapAdminEmail = process.env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase();
@@ -47,7 +46,6 @@ const scopes = [
   "ZohoBooks.accountants.READ",
 ].join(",");
 const sectionNames = {
-  stockCount: "Stock count",
   inventoryIssue: "Inventory issue",
   issueHistory: "Issue history",
   approvals: "Approvals",
@@ -57,8 +55,6 @@ const configurableRoles = ["requester", "approver", "storekeeper"];
 
 const zohoSessions = new Map();
 const oauthStates = new Map();
-let countJobWorkerRunning = false;
-let countJobWorkerRequested = false;
 
 function createLoginAttemptLimiter(maxAttempts = 10, windowMs = 15 * 60 * 1000) {
   const attempts = new Map();
@@ -603,22 +599,6 @@ export function filterExpenseAccounts(accounts) {
     .sort((left, right) => left.account_name.localeCompare(right.account_name));
 }
 
-function getItemAdjustmentAccount(item) {
-  const accountId = String(item?.purchase_account_id ?? "").trim();
-  if (!accountId) {
-    throw new HttpError(
-      400,
-      `Zoho has no purchase/COGS account configured for ${item?.name || "a counted item"}. No adjustment was made.`,
-    );
-  }
-  return {
-    adjustment_account_id: accountId,
-    ...(item.purchase_account_name
-      ? { adjustment_account_name: item.purchase_account_name }
-      : {}),
-  };
-}
-
 function optionalString(value, label, maxLength = 200) {
   if (value == null || value === "") return "";
   if (typeof value !== "string" || value.length > maxLength) {
@@ -655,6 +635,7 @@ function normalizeIssueSubmission(body) {
     requestedBy: optionalString(body.requestedBy, "Requested by", 100),
     approvedBy: optionalString(body.approvedBy, "Approved by", 100),
     issuedBy: optionalString(body.issuedBy, "Issued by", 100),
+    requestedFor: optionalString(body.requestedFor, "Requested for", 100),
     receivedBy: optionalString(body.receivedBy, "Received by", 100),
     notes: optionalString(body.notes, "Notes", 500),
   };
@@ -809,6 +790,7 @@ async function prepareIssueSubmission(session, body, request = zohoRequest) {
       quantity_adjusted: -line.quantity,
       adjustment_account_id: adjustmentAccountId,
       location_id: issue.locationId,
+      ...(item.unit ? { unit: String(item.unit) } : {}),
     };
     const adjustmentAccountName =
       line.adjustmentAccountName || item.purchase_account_name;
@@ -867,6 +849,7 @@ async function prepareIssueSubmission(session, body, request = zohoRequest) {
     `Work order: ${metadata.workOrder || "—"}`,
     `Document reference: ${metadata.documentReference || "—"}`,
     `Requested by: ${metadata.requestedBy}`,
+    `Requested for: ${metadata.requestedFor || "—"}`,
     `Approved by (recorded): ${metadata.approvedBy}`,
     `Issued by: ${metadata.issuedBy || "—"}`,
     `Received by: ${metadata.receivedBy || "—"}`,
@@ -911,444 +894,6 @@ async function withConcurrency(values, concurrency, action) {
     }),
   );
   return results;
-}
-
-async function fetchAllInventoryItems(session, organizationId) {
-  const items = [];
-  for (let page = 1; page <= 1000; page++) {
-    const query = new URLSearchParams({
-      organization_id: organizationId,
-      page: String(page),
-      per_page: "200",
-    });
-    const data = await zohoRequest(session, `/items?${query}`);
-    items.push(
-      ...(data.items || []).filter(
-        (item) => item.status !== "inactive" && item.item_type === "inventory",
-      ),
-    );
-    if (!data.page_context?.has_more_page) return items;
-  }
-  throw new HttpError(502, "Zoho returned more inventory pages than the app can export safely.");
-}
-
-async function fetchCountItemSummaries(session, organizationId, itemIds, request) {
-  const remainingIds = new Set(itemIds);
-  const items = new Map();
-  for (let page = 1; page <= 1000; page++) {
-    const query = new URLSearchParams({
-      organization_id: organizationId,
-      page: String(page),
-      per_page: "200",
-    });
-    const data = await request(session, `/items?${query}`);
-    if (!Array.isArray(data.items)) {
-      throw new HttpError(502, "Zoho returned an invalid item list during count verification.");
-    }
-    for (const item of data.items) {
-      const itemId = String(item.item_id || "");
-      if (remainingIds.has(itemId)) {
-        items.set(itemId, item);
-        remainingIds.delete(itemId);
-      }
-    }
-    if (remainingIds.size === 0 || !data.page_context?.has_more_page) return items;
-  }
-  throw new HttpError(502, "Zoho returned more inventory pages than the app can verify safely.");
-}
-
-function sendCsv(response, filename, csv) {
-  response.writeHead(200, {
-    "Content-Type": "text/csv; charset=utf-8",
-    "Content-Disposition": `attachment; filename="${filename}"`,
-    "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff",
-  });
-  response.end(csv);
-}
-
-function itemCsv(items) {
-  const headers = [
-    "item_id",
-    "sku",
-    "name",
-    "description",
-    "rate",
-    "purchase_rate",
-    "purchase_account_id",
-    "purchase_account_name",
-    "reorder_level",
-    "unit",
-    "inventory_account_id",
-    "status",
-  ];
-  const rows = items.map((item) =>
-    headers.map((header) => item[header] ?? ""),
-  );
-  return stringifyCsv(headers, rows);
-}
-
-function normalizeCountAdjustmentOptions(fieldsData, tagsData, tagOptionsData) {
-  const configuredFields = fieldsData.fields ?? fieldsData.customfields ?? [];
-  const configuredTags = tagsData.reporting_tags ?? tagsData.reportingtags ?? [];
-  if (!Array.isArray(configuredFields)) {
-    throw new HttpError(502, "Zoho did not return adjustment custom-field configuration.");
-  }
-  if (!Array.isArray(configuredTags)) {
-    throw new HttpError(502, "Zoho did not return reporting-tag configuration.");
-  }
-  const fields = configuredFields
-    .filter((field) => field.customfield_id && field.is_active !== false)
-    .map((field) => {
-      const optionList = [
-        field.options,
-        field.dropdown_options,
-        field.picklist_options,
-        field.allowed_values,
-      ].find(Array.isArray) || [];
-      const options = optionList.map((option) => (
-        typeof option === "string"
-          ? { value: option, label: option }
-          : {
-            value: String(option.value ?? option.option_value ?? option.option_name ?? option.name ?? ""),
-            label: String(option.option_name ?? option.name ?? option.value ?? option.option_value ?? ""),
-          }
-      )).filter((option) => option.value && option.label);
-      return {
-        id: String(field.customfield_id),
-        label: String(field.field_name_formatted || field.label || field.field_name || field.customfield_id),
-        required: field.is_mandatory === true,
-        options,
-      };
-    });
-  const tags = configuredTags
-    .filter((tag) => tag.is_active !== false && tag.is_draft !== true && tag.status !== "inactive")
-    .map((tag) => ({
-      id: String(tag.tag_id),
-      label: String(tag.tag_name || tag.tag_id),
-      required: tag.is_mandatory === true,
-      options: (tagOptionsData.get(String(tag.tag_id))?.results || [])
-        .filter((option) => option.option_id !== "untagged")
-        .map((option) => ({
-          value: String(option.option_id),
-          label: String(option.option_name || ""),
-        }))
-        .filter((option) => option.value && option.label),
-    }));
-  return { fields, reportingTags: tags };
-}
-
-async function getCountAdjustmentOptions(session, organizationId, request = zohoRequest) {
-  const query = new URLSearchParams({ organization_id: organizationId });
-  const [fieldsData, tagsData] = await Promise.all([
-    request(
-      session,
-      `/settings/fields?${new URLSearchParams({
-        organization_id: organizationId,
-        entity: "inventory_adjustment",
-      })}`,
-    ),
-    request(session, `/reportingtags?${query}`),
-  ]);
-  const configuredTags = tagsData.reporting_tags ?? tagsData.reportingtags ?? [];
-  if (!Array.isArray(configuredTags)) {
-    throw new HttpError(502, "Zoho returned an invalid reporting-tag list.");
-  }
-  const eligibleTags = configuredTags.filter(
-    (tag) => tag.is_active !== false && tag.is_draft !== true && tag.status !== "inactive",
-  );
-  const tagOptions = await Promise.all(eligibleTags.map(async (tag) => {
-    const tagId = String(tag.tag_id || "");
-    if (!tagId) throw new HttpError(502, "Zoho returned a reporting tag without an ID.");
-    const options = await request(
-      session,
-      `/reportingtags/${encodeURIComponent(tagId)}/options/all?${query}`,
-    );
-    if (!Array.isArray(options.results)) {
-      throw new HttpError(502, `Zoho did not return options for reporting tag "${tag.tag_name || tagId}".`);
-    }
-    return [tagId, options];
-  }));
-  return normalizeCountAdjustmentOptions(fieldsData, tagsData, new Map(tagOptions));
-}
-
-function normalizeCountSubmission(body) {
-  const organizationId = requiredString(body.organizationId, "Organization ID", 100);
-  const locationId =
-    body.locationId === "" || body.locationId == null
-      ? ""
-      : requiredString(body.locationId, "Location ID", 100);
-  if (!locationId) {
-    throw new HttpError(400, "Select a warehouse before submitting a stock count.");
-  }
-  const date = requiredString(body.date, "Count date", 10);
-  const parsedDate = Date.parse(`${date}T00:00:00.000Z`);
-  if (
-    !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
-    !Number.isFinite(parsedDate) ||
-    new Date(parsedDate).toISOString().slice(0, 10) !== date
-  ) {
-    throw new HttpError(400, "Count date must use YYYY-MM-DD format.");
-  }
-  const referenceNumber =
-    body.referenceNumber == null || body.referenceNumber === ""
-      ? undefined
-      : requiredString(body.referenceNumber, "Reference", 100);
-  const description =
-    body.description == null || body.description === ""
-      ? "Quantity adjustment created after a physical stock count."
-      : requiredString(body.description, "Description", 1000);
-
-  if (!Array.isArray(body.counted) || body.counted.length === 0 || body.counted.length > 1000) {
-    throw new HttpError(400, "Enter at least one counted item (up to 1,000 per adjustment).");
-  }
-
-  const submitted = body.counted.map((entry) => ({
-    itemId: requiredString(String(entry.itemId || ""), "Item ID", 100),
-    counted: numeric(entry.counted, "Counted quantity"),
-  }));
-  const uniqueItemIds = new Set(submitted.map((entry) => entry.itemId));
-  if (uniqueItemIds.size !== submitted.length) {
-    throw new HttpError(400, "An item can only be included once in a count.");
-  }
-  return { organizationId, locationId, date, referenceNumber, description, submitted };
-}
-
-async function handleCountSubmission(
-  session,
-  body,
-  request = zohoRequest,
-  {
-    onProgress = async () => {},
-    onPosting = async () => {},
-    onPosted = async () => {},
-  } = {},
-) {
-  const { organizationId, locationId, date, referenceNumber, description, submitted } =
-    normalizeCountSubmission(body);
-  const itemSummaries = submitted.length > 1
-    ? await fetchCountItemSummaries(
-      session,
-      organizationId,
-      submitted.map((entry) => entry.itemId),
-      request,
-    )
-    : new Map();
-  const verified = await withConcurrency(submitted, 4, async (entry) => {
-    let item = itemSummaries.get(entry.itemId);
-    if (!item || getItemStock(item, locationId) === null) {
-      const query = new URLSearchParams({ organization_id: organizationId });
-      const data = await request(
-        session,
-        `/items/${encodeURIComponent(entry.itemId)}?${query}`,
-      );
-      item = data.item;
-    }
-    if (!item || item.item_type !== "inventory" || item.track_inventory === false) {
-      throw new HttpError(400, `Item ${entry.itemId} is not a tracked inventory item.`);
-    }
-    const current = getItemStock(item, locationId);
-    if (current === null) {
-      throw new HttpError(
-        400,
-        `Zoho did not provide current stock for ${item.name || entry.itemId} at the selected location. No adjustment was made.`,
-      );
-    }
-    await onProgress();
-    return {
-      item_id: entry.itemId,
-      name: item.name,
-      quantity_adjusted: entry.counted - current,
-      accountSource: item,
-      ...(locationId ? { location_id: locationId } : {}),
-    };
-  });
-
-  const lineItems = verified
-    .filter((item) => item.quantity_adjusted !== 0)
-    .map(({ accountSource, ...lineItem }) => ({
-      ...lineItem,
-      ...getItemAdjustmentAccount(accountSource),
-    }));
-  if (lineItems.length === 0) {
-    return { unchanged: true, message: "All counted quantities match Zoho. No adjustment was needed." };
-  }
-
-  const adjustmentOptions = await getCountAdjustmentOptions(session, organizationId, request);
-  const submittedTags = body.reportingTags == null ? [] : body.reportingTags;
-  if (!Array.isArray(submittedTags)) {
-    throw new HttpError(400, "Reporting tags must be provided as a list.");
-  }
-  const selectedTags = submittedTags.map((tag) => {
-    if (!tag || typeof tag !== "object" || Array.isArray(tag)) {
-      throw new HttpError(400, "Each reporting tag must be an object.");
-    }
-    return {
-      tagId: requiredString(String(tag.tagId || ""), "Reporting tag", 100),
-      optionId: requiredString(String(tag.optionId || ""), "Reporting tag option", 100),
-    };
-  });
-  if (new Set(selectedTags.map((tag) => tag.tagId)).size !== selectedTags.length) {
-    throw new HttpError(400, "A reporting tag can only be selected once.");
-  }
-  const reportingTags = selectedTags.map((selected) => {
-    const configuredTag = adjustmentOptions.reportingTags.find((tag) => tag.id === selected.tagId);
-    if (!configuredTag || !configuredTag.options.some((option) => option.value === selected.optionId)) {
-      throw new HttpError(400, "Select a valid reporting tag option configured for inventory adjustments.");
-    }
-    return { tag_id: selected.tagId, tag_option_id: selected.optionId };
-  });
-  const missingTag = adjustmentOptions.reportingTags.find(
-    (tag) => tag.required && !selectedTags.some((selected) => selected.tagId === tag.id),
-  );
-  if (missingTag) {
-    throw new HttpError(400, `Select an option for the required reporting tag "${missingTag.label}".`);
-  }
-
-  const submittedFields = body.customFields == null ? [] : body.customFields;
-  if (!Array.isArray(submittedFields)) {
-    throw new HttpError(400, "Custom fields must be provided as a list.");
-  }
-  const selectedFields = submittedFields.map((field) => {
-    if (!field || typeof field !== "object" || Array.isArray(field)) {
-      throw new HttpError(400, "Each custom field must be an object.");
-    }
-    return {
-      fieldId: requiredString(String(field.fieldId || ""), "Custom field", 100),
-      value: requiredString(String(field.value ?? ""), "Custom field value", 1000),
-    };
-  });
-  if (new Set(selectedFields.map((field) => field.fieldId)).size !== selectedFields.length) {
-    throw new HttpError(400, "A custom field can only be submitted once.");
-  }
-  const customFields = selectedFields.map((selected) => {
-    const configuredField = adjustmentOptions.fields.find((field) => field.id === selected.fieldId);
-    if (!configuredField) {
-      throw new HttpError(400, "Select a custom field configured for inventory adjustments.");
-    }
-    if (
-      configuredField.options.length &&
-      !configuredField.options.some((option) => option.value === selected.value)
-    ) {
-      throw new HttpError(400, `Select a valid option for the "${configuredField.label}" custom field.`);
-    }
-    return {
-      customfield_id: configuredField.id,
-      label: configuredField.label,
-      value: selected.value,
-    };
-  });
-  const missingField = adjustmentOptions.fields.find(
-    (field) => field.required && !selectedFields.some((selected) => selected.fieldId === field.id),
-  );
-  if (missingField) {
-    throw new HttpError(400, `Enter a value for the required custom field "${missingField.label}".`);
-  }
-
-  const query = new URLSearchParams({ organization_id: organizationId });
-  const adjustment = {
-    date,
-    reason: "Stock Count",
-    adjustment_type: "quantity",
-    description,
-    ...(customFields.length ? { custom_fields: customFields } : {}),
-    ...(referenceNumber ? { reference_number: referenceNumber } : {}),
-    ...(locationId ? { location_id: locationId } : {}),
-    line_items: lineItems.map((lineItem) => ({
-      ...lineItem,
-      ...(reportingTags.length ? { tags: reportingTags } : {}),
-    })),
-  };
-  await onPosting();
-  const result = await request(
-    session,
-    `/inventoryadjustments?${query}`,
-    { method: "POST", body: JSON.stringify(adjustment) },
-  );
-  await onPosted();
-
-  return {
-    unchanged: false,
-    adjustmentId: result.inventory_adjustment?.inventory_adjustment_id,
-    message: result.message || "Inventory adjustment created.",
-    changedItems: lineItems.length,
-  };
-}
-
-function startCountJobWorker() {
-  if (countJobWorkerRunning) {
-    countJobWorkerRequested = true;
-    return;
-  }
-  countJobWorkerRunning = true;
-  void (async () => {
-    try {
-      while (true) {
-        countJobWorkerRequested = false;
-        const job = await persistence.claimNextCountJob();
-        if (!job) {
-          if (countJobWorkerRequested) continue;
-          break;
-        }
-        await processCountJob(job);
-      }
-    } catch (error) {
-      console.error("Stock count worker failed:", error);
-    } finally {
-      countJobWorkerRunning = false;
-      if (countJobWorkerRequested) startCountJobWorker();
-    }
-  })();
-}
-
-async function processCountJob(job) {
-  let posting = false;
-  let posted = false;
-  try {
-    const user = await persistence.getUserById(job.created_by);
-    if (!user?.active) {
-      throw new HttpError(401, "The account that submitted this count is no longer active.");
-    }
-    const result = await handleCountSubmission(
-      requireSession(user),
-      job.payload,
-      zohoRequest,
-      {
-        onProgress: () => persistence.incrementCountJobProgress(job.id),
-        onPosting: async () => {
-          await persistence.setCountJobStage(job.id, "posting", "Creating Zoho adjustment");
-          posting = true;
-        },
-        onPosted: async () => {
-          posted = true;
-        },
-      },
-    );
-    await persistence.completeCountJob(job.id, result);
-  } catch (error) {
-    const status = posting && (error.uncertain || posted) ? "uncertain" : "failed";
-    try {
-      await persistence.failCountJob(
-        job.id,
-        status,
-        String(error.message || error).slice(0, 2000),
-      );
-    } catch (persistenceError) {
-      console.error("Could not save stock count job failure:", persistenceError);
-    }
-  }
-}
-
-function publicCountJob(job) {
-  return {
-    jobId: job.id,
-    status: job.status,
-    stage: job.stage,
-    progressCurrent: job.progress_current,
-    progressTotal: job.progress_total,
-    result: job.result,
-    error: job.error,
-  };
 }
 
 function validateEmail(value) {
@@ -1482,13 +1027,13 @@ async function handleAuthenticatedApi(request, response, url, user) {
   const zohoSession = () => requireSession(user);
 
   if (request.method === "GET" && pathname === "/api/organizations") {
-    await requireAnySectionAccess(user, ["stockCount", "inventoryIssue"]);
+    await requireSectionAccess(user, "inventoryIssue");
     const data = await zohoRequest(zohoSession(), "/organizations");
     sendJson(response, 200, { organizations: data.organizations || [] });
     return;
   }
   if (request.method === "GET" && pathname === "/api/locations") {
-    await requireAnySectionAccess(user, ["stockCount", "inventoryIssue"]);
+    await requireSectionAccess(user, "inventoryIssue");
     const organizationId = requiredString(url.searchParams.get("organization_id") || "", "Organization ID", 100);
     const query = new URLSearchParams({ organization_id: organizationId });
     const data = await zohoRequest(zohoSession(), `/locations?${query}`);
@@ -1496,16 +1041,6 @@ async function handleAuthenticatedApi(request, response, url, user) {
       throw new HttpError(502, "Zoho returned an invalid warehouse list.");
     }
     sendJson(response, 200, { locations: data.locations });
-    return;
-  }
-  if (request.method === "GET" && pathname === "/api/count-adjustment-options") {
-    await requireSectionAccess(user, "stockCount");
-    const organizationId = requiredString(
-      url.searchParams.get("organization_id") || "",
-      "Organization ID",
-      100,
-    );
-    sendJson(response, 200, await getCountAdjustmentOptions(zohoSession(), organizationId));
     return;
   }
   if (request.method === "GET" && pathname === "/api/accounts") {
@@ -1598,7 +1133,7 @@ async function handleAuthenticatedApi(request, response, url, user) {
     return;
   }
   if (request.method === "GET" && pathname === "/api/items") {
-    await requireAnySectionAccess(user, ["stockCount", "inventoryIssue"]);
+    await requireSectionAccess(user, "inventoryIssue");
     const organizationId = requiredString(url.searchParams.get("organization_id") || "", "Organization ID", 100);
     const page = Math.max(1, Math.min(1000, Number(url.searchParams.get("page")) || 1));
     const query = new URLSearchParams({
@@ -1613,62 +1148,6 @@ async function handleAuthenticatedApi(request, response, url, user) {
     sendJson(response, 200, { items, pageContext: data.page_context || {} });
     return;
   }
-  if (request.method === "GET" && pathname === "/api/items/export") {
-    await requireAnySectionAccess(user, ["stockCount", "inventoryIssue"]);
-    const organizationId = requiredString(url.searchParams.get("organization_id") || "", "Organization ID", 100);
-    const items = await fetchAllInventoryItems(zohoSession(), organizationId);
-    sendCsv(response, `zoho-items-${new Date().toISOString().slice(0, 10)}.csv`, itemCsv(items));
-    return;
-  }
-  const countJobMatch = pathname.match(/^\/api\/counts\/([a-f0-9-]{36})$/i);
-  const countRequestMatch = pathname.match(/^\/api\/counts\/request\/([a-zA-Z0-9-]{1,100})$/);
-  if (request.method === "GET" && countRequestMatch) {
-    await requireSectionAccess(user, "stockCount");
-    requireRole(user, ["admin", "storekeeper"]);
-    const job = await persistence.getCountJobByRequestId(user.id, countRequestMatch[1]);
-    if (!job) throw new HttpError(404, "Stock count submission not found.");
-    sendJson(response, 200, publicCountJob(job));
-    return;
-  }
-  if (request.method === "GET" && countJobMatch) {
-    await requireSectionAccess(user, "stockCount");
-    requireRole(user, ["admin", "storekeeper"]);
-    const job = await persistence.getCountJob(countJobMatch[1]);
-    if (!job || (job.created_by !== user.id && user.role !== "admin")) {
-      throw new HttpError(404, "Stock count job not found.");
-    }
-    sendJson(response, 200, publicCountJob(job));
-    return;
-  }
-  if (request.method === "POST" && pathname === "/api/counts") {
-    await requireSectionAccess(user, "stockCount");
-    requireRole(user, ["admin", "storekeeper"]);
-    const body = await readJsonBody(request);
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      throw new HttpError(400, "Request body must be a JSON object.");
-    }
-    normalizeCountSubmission(body);
-    const clientRequestId = requiredString(
-      String(body.clientRequestId || ""),
-      "Count submission ID",
-      100,
-    );
-    if (!/^[a-zA-Z0-9-]+$/.test(clientRequestId)) {
-      throw new HttpError(400, "Count submission ID is invalid.");
-    }
-    const job = await persistence.createCountJob({
-      userId: user.id,
-      clientRequestId,
-      payload: body,
-    });
-    sendJson(response, 202, {
-      jobId: job.id,
-      status: job.status,
-    });
-    if (job.status === "queued") startCountJobWorker();
-    return;
-  }
-
   if (request.method === "GET" && pathname === "/api/admin/users") {
     requireRole(user, ["admin"]);
     sendJson(response, 200, { users: await persistence.listUsers() });
@@ -1811,6 +1290,8 @@ async function handleAuthenticatedApi(request, response, url, user) {
     prepared.issue.lines = prepared.issue.lines.map((line, index) => ({
       ...line,
       itemName: prepared.adjustment.line_items[index].name,
+      itemSku: String(prepared.verifiedItems.get(line.itemId)?.sku || ""),
+      unit: String(prepared.verifiedItems.get(line.itemId)?.unit || ""),
       adjustmentAccountId: prepared.adjustment.line_items[index].adjustment_account_id,
       adjustmentAccountName: prepared.adjustment.line_items[index].adjustment_account_name || "",
     }));
@@ -1892,7 +1373,12 @@ async function handleAuthenticatedApi(request, response, url, user) {
     }
     await requireSectionAccess(user, "inventoryIssue");
     requireRole(user, ["admin", "storekeeper"]);
-    const claimed = await persistence.transitionIssue(issueId, user, "claim", {});
+    const body = await readJsonBody(request, 32_000);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new HttpError(400, "Request body must be a JSON object.");
+    }
+    const receivedBy = requiredString(body.receivedBy, "Received by", 100);
+    const claimed = await persistence.transitionIssue(issueId, user, "claim", { receivedBy });
     if (claimed.missing) throw new HttpError(404, "Issue not found.");
     const record = await persistence.getIssue(issueId, { userId: user.id, role: user.role });
     let prepared;
@@ -1979,7 +1465,7 @@ async function handleRequest(request, response) {
     const oauthNavigation = request.method === "GET" &&
       ["/api/auth/start", "/api/auth/callback"].includes(url.pathname);
     if (url.pathname.startsWith("/api/") && !oauthNavigation &&
-        !safeEqual(request.headers["x-stockcount-request"] || "", "same-origin")) {
+        !safeEqual(request.headers["x-inventory-issue-request"] || "", "same-origin")) {
       throw new HttpError(403, "Invalid request.");
     }
     if (request.method === "POST" && url.pathname === "/api/login") {
@@ -2131,9 +1617,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       });
       console.log(`Created initial administrator account for ${bootstrapAdminEmail}. Remove the bootstrap password from the environment after first sign-in.`);
     }
-    server.listen(port, () => {
-      console.log(`Agile StockFlow for Zoho Inventory is running at http://localhost:${port}`);
-      startCountJobWorker();
+    server.listen(port, "0.0.0.0", () => {
+      console.log(`Inventory Issues for Zoho Inventory is running at http://localhost:${port}`);
       if (!clientId || !clientSecret) {
         console.log("Add Zoho OAuth credentials to .env to connect your Inventory account.");
       }
@@ -2151,9 +1636,7 @@ export {
   fetchWithZohoRateLimit,
   getRetryAfterDelayMs,
   getItemStock,
-  handleCountSubmission,
   handleIssueSubmission,
-  getItemAdjustmentAccount,
   hashPassword,
   numeric,
   normalizeIssueSubmission,

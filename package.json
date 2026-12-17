@@ -1,14 +1,14 @@
 {
-  "name": "agile-stockflow",
+  "name": "inventory-issues",
   "version": "1.0.0",
   "private": true,
-  "description": "Agile StockFlow for counting and adjusting Zoho Inventory",
+  "description": "Inventory issue requests and approvals for Zoho Inventory",
   "type": "module",
   "scripts": {
     "build": "npm run check",
     "start": "node --env-file-if-exists=.env server.mjs",
     "test": "node --test",
-    "check": "node --check server.mjs && node --check persistence.mjs && node --check public/app.js && node --check public/csv.js"
+    "check": "node --check server.mjs && node --check persistence.mjs && node --check public/app.js"
   },
   "engines": {
     "node": ">=20.18.3"

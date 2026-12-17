@@ -4,21 +4,18 @@ import { Pool } from "pg";
 const userColumns = "id, email, display_name, role, active, created_at";
 const defaultSectionAccess = {
   requester: {
-    stockCount: false,
     inventoryIssue: true,
     issueHistory: true,
     approvals: false,
     reports: false,
   },
   approver: {
-    stockCount: false,
     inventoryIssue: false,
     issueHistory: true,
     approvals: true,
     reports: true,
   },
   storekeeper: {
-    stockCount: true,
     inventoryIssue: true,
     issueHistory: true,
     approvals: true,
@@ -101,13 +98,18 @@ export class Persistence {
         issue_id TEXT NOT NULL REFERENCES inventory_issues(id) ON DELETE CASCADE,
         item_id TEXT NOT NULL,
         item_name TEXT NOT NULL,
+        item_sku TEXT NOT NULL DEFAULT '',
         quantity NUMERIC NOT NULL CHECK (quantity > 0),
+        unit TEXT NOT NULL DEFAULT '',
         adjustment_account_id TEXT NOT NULL,
         adjustment_account_name TEXT NOT NULL DEFAULT '',
         batches JSONB NOT NULL DEFAULT '[]'::jsonb,
         serial_numbers JSONB NOT NULL DEFAULT '[]'::jsonb,
         storage_id TEXT NOT NULL DEFAULT ''
       );
+      ALTER TABLE inventory_issue_lines
+        ADD COLUMN IF NOT EXISTS item_sku TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS unit TEXT NOT NULL DEFAULT '';
       CREATE INDEX IF NOT EXISTS inventory_issue_lines_item_idx ON inventory_issue_lines(item_id);
       CREATE TABLE IF NOT EXISTS inventory_issue_events (
         id TEXT PRIMARY KEY,
@@ -143,34 +145,8 @@ export class Persistence {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS approval_routing_rules_match_idx
         ON approval_routing_rules(match_type, lower(match_value));
-      CREATE TABLE IF NOT EXISTS inventory_count_jobs (
-        id TEXT PRIMARY KEY,
-        created_by TEXT NOT NULL REFERENCES app_users(id),
-        client_request_id TEXT NOT NULL,
-        payload JSONB NOT NULL,
-        status TEXT NOT NULL CHECK (status IN ('queued', 'verifying', 'posting', 'completed', 'failed', 'uncertain')),
-        stage TEXT NOT NULL,
-        progress_current INTEGER NOT NULL DEFAULT 0,
-        progress_total INTEGER NOT NULL DEFAULT 0,
-        result JSONB,
-        error TEXT,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        UNIQUE (created_by, client_request_id)
-      );
-      CREATE INDEX IF NOT EXISTS inventory_count_jobs_queue_idx
-        ON inventory_count_jobs(status, created_at);
     `);
     await this.pool.query(`
-      UPDATE inventory_count_jobs
-      SET status = 'queued', stage = 'Resuming stock verification', updated_at = NOW()
-      WHERE status = 'verifying';
-      UPDATE inventory_count_jobs
-      SET status = 'uncertain',
-          stage = 'Check Zoho before retrying',
-          error = 'The server restarted while Zoho was creating the adjustment. Check Zoho before retrying to avoid a duplicate.',
-          updated_at = NOW()
-      WHERE status = 'posting';
       UPDATE inventory_issues
       SET status = 'posting_failed',
           issued_by = NULL,
@@ -188,119 +164,6 @@ export class Persistence {
     await this.pool.query("DELETE FROM app_sessions WHERE expires_at <= NOW()");
   }
 
-  async createCountJob({ userId, clientRequestId, payload }) {
-    const id = randomUUID();
-    const { rows } = await this.pool.query(
-      `INSERT INTO inventory_count_jobs
-       (id, created_by, client_request_id, payload, status, stage, progress_total)
-       VALUES ($1, $2, $3, $4, 'queued', 'Waiting to verify live stock', $5)
-       ON CONFLICT (created_by, client_request_id) DO NOTHING
-       RETURNING id, created_by, status, stage, progress_current, progress_total,
-                 result, error, created_at, updated_at, payload`,
-      [id, userId, clientRequestId, JSON.stringify(payload), payload.counted.length],
-    );
-    if (rows[0]) return rows[0];
-
-    const existing = await this.pool.query(
-      `SELECT id, created_by, status, stage, progress_current, progress_total,
-              result, error, created_at, updated_at, payload,
-              payload = $3::jsonb AS same_payload
-       FROM inventory_count_jobs
-       WHERE created_by = $1 AND client_request_id = $2`,
-      [userId, clientRequestId, JSON.stringify(payload)],
-    );
-    if (!existing.rows[0]) {
-      throw new Error("Could not retrieve the existing stock count job.");
-    }
-    if (!existing.rows[0].same_payload) {
-      throw new PersistenceError(
-        409,
-        "A different count is already associated with this submission. Check its status before starting another count.",
-      );
-    }
-    return existing.rows[0];
-  }
-
-  async claimNextCountJob() {
-    const { rows } = await this.pool.query(`
-      WITH next_job AS (
-        SELECT id
-        FROM inventory_count_jobs
-        WHERE status = 'queued'
-        ORDER BY created_at
-        FOR UPDATE SKIP LOCKED
-        LIMIT 1
-      )
-      UPDATE inventory_count_jobs AS jobs
-      SET status = 'verifying', stage = 'Verifying live stock',
-          progress_current = 0, updated_at = NOW()
-      FROM next_job
-      WHERE jobs.id = next_job.id
-      RETURNING jobs.id, jobs.created_by, jobs.payload, jobs.progress_total
-    `);
-    return rows[0] || null;
-  }
-
-  async incrementCountJobProgress(id) {
-    await this.pool.query(
-      `UPDATE inventory_count_jobs
-       SET progress_current = LEAST(progress_current + 1, progress_total),
-           updated_at = NOW()
-       WHERE id = $1 AND status = 'verifying'`,
-      [id],
-    );
-  }
-
-  async setCountJobStage(id, status, stage) {
-    await this.pool.query(
-      "UPDATE inventory_count_jobs SET status = $2, stage = $3, updated_at = NOW() WHERE id = $1",
-      [id, status, stage],
-    );
-  }
-
-  async completeCountJob(id, result) {
-    await this.pool.query(
-      `UPDATE inventory_count_jobs
-       SET status = 'completed', stage = 'Count complete', result = $2,
-           progress_current = progress_total, updated_at = NOW()
-       WHERE id = $1`,
-      [id, JSON.stringify(result)],
-    );
-  }
-
-  async failCountJob(id, status, message) {
-    await this.pool.query(
-      "UPDATE inventory_count_jobs SET status = $2, stage = $3, error = $4, updated_at = NOW() WHERE id = $1",
-      [
-        id,
-        status,
-        status === "uncertain" ? "Check Zoho before retrying" : "Count failed",
-        message,
-      ],
-    );
-  }
-
-  async getCountJob(id) {
-    const { rows } = await this.pool.query(
-      `SELECT id, created_by, status, stage, progress_current, progress_total,
-              result, error, created_at, updated_at
-       FROM inventory_count_jobs WHERE id = $1`,
-      [id],
-    );
-    return rows[0] || null;
-  }
-
-  async getCountJobByRequestId(userId, clientRequestId) {
-    const { rows } = await this.pool.query(
-      `SELECT id, created_by, status, stage, progress_current, progress_total,
-              result, error, created_at, updated_at
-       FROM inventory_count_jobs
-       WHERE created_by = $1 AND client_request_id = $2`,
-      [userId, clientRequestId],
-    );
-    return rows[0] || null;
-  }
-
   async getRoleSectionAccess(role) {
     if (role === "admin") {
       return Object.fromEntries(
@@ -311,7 +174,13 @@ export class Persistence {
       "SELECT settings FROM app_role_section_access WHERE role = $1",
       [role],
     );
-    return { ...defaultSectionAccess[role], ...(rows[0]?.settings || {}) };
+    const savedSettings = rows[0]?.settings || {};
+    return Object.fromEntries(
+      Object.entries(defaultSectionAccess[role]).map(([section, defaultValue]) => [
+        section,
+        typeof savedSettings[section] === "boolean" ? savedSettings[section] : defaultValue,
+      ]),
+    );
   }
 
   async saveRoleSectionAccess(settingsByRole) {
@@ -547,15 +416,17 @@ export class Persistence {
       for (const line of issue.lines) {
         await client.query(
           `INSERT INTO inventory_issue_lines
-           (id, issue_id, item_id, item_name, quantity, adjustment_account_id,
+           (id, issue_id, item_id, item_name, item_sku, quantity, unit, adjustment_account_id,
             adjustment_account_name, batches, serial_numbers, storage_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
           [
             randomUUID(),
             issueId,
             line.itemId,
             line.itemName,
+            line.itemSku,
             line.quantity,
+            line.unit,
             line.adjustmentAccountId,
             line.adjustmentAccountName,
             JSON.stringify(line.batches),
@@ -672,7 +543,7 @@ export class Persistence {
     if (!rows[0]) return null;
     const [lines, events, attachments] = await Promise.all([
       this.pool.query(
-        "SELECT id, item_id, item_name, quantity::float, adjustment_account_id, adjustment_account_name, batches, serial_numbers, storage_id FROM inventory_issue_lines WHERE issue_id = $1 ORDER BY id",
+        "SELECT id, item_id, item_name, item_sku, quantity::float, unit, adjustment_account_id, adjustment_account_name, batches, serial_numbers, storage_id FROM inventory_issue_lines WHERE issue_id = $1 ORDER BY id",
         [issueId],
       ),
       this.pool.query(
@@ -753,8 +624,12 @@ export class Persistence {
           throw new PersistenceError(409, "Only approved issues can be issued.");
         }
         await client.query(
-          "UPDATE inventory_issues SET status = 'posting', issued_by = $2, updated_at = NOW() WHERE id = $1",
-          [issueId, actor.id],
+          `UPDATE inventory_issues
+           SET status = 'posting', issued_by = $2,
+               metadata = metadata || jsonb_build_object('receivedBy', $3::text),
+               updated_at = NOW()
+           WHERE id = $1`,
+          [issueId, actor.id, details.receivedBy],
         );
       } else if (action === "issued") {
         if (!["admin", "storekeeper"].includes(actor.role)) {

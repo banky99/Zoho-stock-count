@@ -2,9 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   getItemStock,
-  getItemAdjustmentAccount,
   filterExpenseAccounts,
-  handleCountSubmission,
   handleIssueSubmission,
   numeric,
   normalizeIssueSubmission,
@@ -108,7 +106,6 @@ test("role section settings require a complete, boolean access matrix", () => {
   const settings = Object.fromEntries(["requester", "approver", "storekeeper"].map((role) => [
     role,
     {
-      stockCount: false,
       inventoryIssue: true,
       issueHistory: true,
       approvals: false,
@@ -127,259 +124,9 @@ test("role section settings require a complete, boolean access matrix", () => {
 });
 
 test("numeric accepts non-negative quantities and rejects invalid amounts", () => {
-  assert.equal(numeric("2.5", "Counted quantity"), 2.5);
-  assert.throws(() => numeric(-1, "Counted quantity"), /non-negative number/);
-  assert.throws(() => numeric("not a number", "Counted quantity"), /non-negative number/);
-});
-
-test("count submission requires one explicit warehouse", async () => {
-  await assert.rejects(
-    handleCountSubmission({}, { organizationId: "org-1", locationId: "", date: "2026-10-18" }),
-    /Select a warehouse/,
-  );
-});
-
-test("count submission accepts up to 1,000 items", async () => {
-  await assert.rejects(
-    handleCountSubmission({}, {
-      organizationId: "org-1",
-      locationId: "location-1",
-      date: "2026-10-18",
-      counted: Array.from({ length: 1000 }, () => ({ itemId: "", counted: 0 })),
-    }),
-    /Item ID is required/,
-  );
-});
-
-test("count submission rejects more than 1,000 items", async () => {
-  await assert.rejects(
-    handleCountSubmission({}, {
-      organizationId: "org-1",
-      locationId: "location-1",
-      date: "2026-10-18",
-      counted: Array.from({ length: 1001 }, (_, index) => ({ itemId: `item-${index}`, counted: 0 })),
-    }),
-    /up to 1,000 per adjustment/,
-  );
-});
-
-test("count submission applies description, custom fields, and reporting tags", async () => {
-  let postedAdjustment;
-  const progress = [];
-  const request = async (_session, path, options = {}) => {
-    if (path.startsWith("/items/item-1?")) {
-      return {
-        item: {
-          item_id: "item-1",
-          name: "Widget",
-          item_type: "inventory",
-          track_inventory: true,
-          purchase_account_id: "cogs-1",
-          locations: [{ location_id: "warehouse-1", location_stock_on_hand: "2" }],
-        },
-      };
-    }
-    if (path.startsWith("/settings/fields?")) {
-      return {
-        fields: [{
-          customfield_id: "field-1",
-          field_name_formatted: "Count reason",
-          is_mandatory: true,
-          options: [{ value: "Cycle count", option_name: "Cycle count" }],
-        }],
-      };
-    }
-    if (path.startsWith("/reportingtags?")) {
-      return {
-        reporting_tags: [{
-          tag_id: "tag-1",
-          tag_name: "Department",
-          is_active: true,
-          is_mandatory: true,
-        }],
-      };
-    }
-    if (path.startsWith("/reportingtags/tag-1/options/all?")) {
-      return { results: [{ option_id: "option-1", option_name: "Warehouse" }] };
-    }
-    if (path.startsWith("/inventoryadjustments?")) {
-      postedAdjustment = JSON.parse(options.body);
-      return { inventory_adjustment: { inventory_adjustment_id: "adjustment-1" } };
-    }
-    throw new Error(`Unexpected Zoho request: ${path}`);
-  };
-
-  const result = await handleCountSubmission({}, {
-    organizationId: "org-1",
-    locationId: "warehouse-1",
-    date: "2026-10-18",
-    description: "Annual warehouse count",
-    customFields: [{ fieldId: "field-1", value: "Cycle count" }],
-    reportingTags: [{ tagId: "tag-1", optionId: "option-1" }],
-    counted: [{ itemId: "item-1", counted: 5 }],
-  }, request, {
-    onProgress: () => progress.push("verified"),
-    onPosting: () => progress.push("posting"),
-    onPosted: () => progress.push("posted"),
-  });
-
-  assert.equal(result.adjustmentId, "adjustment-1");
-  assert.deepEqual(progress, ["verified", "posting", "posted"]);
-  assert.equal(postedAdjustment.description, "Annual warehouse count");
-  assert.deepEqual(postedAdjustment.custom_fields, [{
-    customfield_id: "field-1",
-    label: "Count reason",
-    value: "Cycle count",
-  }]);
-  assert.deepEqual(postedAdjustment.line_items[0].tags, [{
-    tag_id: "tag-1",
-    tag_option_id: "option-1",
-  }]);
-
-  postedAdjustment = undefined;
-  await assert.rejects(
-    handleCountSubmission({}, {
-      organizationId: "org-1",
-      locationId: "warehouse-1",
-      date: "2026-10-18",
-      customFields: [{ fieldId: "field-1", value: "Not a configured option" }],
-      reportingTags: [{ tagId: "tag-1", optionId: "option-1" }],
-      counted: [{ itemId: "item-1", counted: 5 }],
-    }, request),
-    /Select a valid option for the "Count reason" custom field/,
-  );
-  assert.equal(postedAdjustment, undefined);
-});
-
-test("count submission proceeds when Zoho has no reporting tags configured", async () => {
-  let postedAdjustment;
-  const request = async (_session, path, options = {}) => {
-    if (path.startsWith("/items/item-1?")) {
-      return {
-        item: {
-          item_id: "item-1",
-          name: "Widget",
-          item_type: "inventory",
-          track_inventory: true,
-          purchase_account_id: "cogs-1",
-          locations: [{ location_id: "warehouse-1", location_stock_on_hand: "2" }],
-        },
-      };
-    }
-    if (path.startsWith("/settings/fields?")) return { fields: [] };
-    if (path.startsWith("/reportingtags?")) return {};
-    if (path.startsWith("/inventoryadjustments?")) {
-      postedAdjustment = JSON.parse(options.body);
-      return { inventory_adjustment: { inventory_adjustment_id: "adjustment-1" } };
-    }
-    throw new Error(`Unexpected Zoho request: ${path}`);
-  };
-  const result = await handleCountSubmission({}, {
-    organizationId: "org-1",
-    locationId: "warehouse-1",
-    date: "2026-10-18",
-    counted: [{ itemId: "item-1", counted: 3 }],
-  }, request);
-
-  assert.equal(result.adjustmentId, "adjustment-1");
-  assert.equal(postedAdjustment.description, "Quantity adjustment created after a physical stock count.");
-  assert.equal(postedAdjustment.line_items[0].tags, undefined);
-});
-
-test("count submission bulk-loads current stock before falling back to item details", async () => {
-  const paths = [];
-  let postedAdjustment;
-  const request = async (_session, path, options = {}) => {
-    paths.push(path);
-    if (path.startsWith("/items?")) {
-      return {
-        items: [
-          {
-            item_id: "item-1",
-            name: "Widget",
-            item_type: "inventory",
-            track_inventory: true,
-            purchase_account_id: "cogs-1",
-            locations: [{ location_id: "warehouse-1", location_stock_on_hand: "2" }],
-          },
-          {
-            item_id: "item-2",
-            name: "Gadget",
-            item_type: "inventory",
-            track_inventory: true,
-            purchase_account_id: "cogs-1",
-            locations: [{ location_id: "warehouse-1", location_stock_on_hand: "4" }],
-          },
-        ],
-        page_context: { has_more_page: false },
-      };
-    }
-    if (path.startsWith("/settings/fields?")) return { fields: [] };
-    if (path.startsWith("/reportingtags?")) return {};
-    if (path.startsWith("/inventoryadjustments?")) {
-      postedAdjustment = JSON.parse(options.body);
-      return { inventory_adjustment: { inventory_adjustment_id: "adjustment-1" } };
-    }
-    throw new Error(`Unexpected Zoho request: ${path}`);
-  };
-  const result = await handleCountSubmission({}, {
-    organizationId: "org-1",
-    locationId: "warehouse-1",
-    date: "2026-10-18",
-    counted: [
-      { itemId: "item-1", counted: 3 },
-      { itemId: "item-2", counted: 4 },
-    ],
-  }, request);
-
-  assert.equal(result.changedItems, 1);
-  assert.equal(paths.filter((path) => path.startsWith("/items?")).length, 1);
-  assert.equal(paths.some((path) => path.startsWith("/items/item-")), false);
-  assert.equal(postedAdjustment.line_items[0].item_id, "item-1");
-});
-
-test("unchanged count does not require adjustment-only settings", async () => {
-  let calls = 0;
-  const request = async (_session, path) => {
-    calls++;
-    if (!path.startsWith("/items/item-1?")) {
-      throw new Error(`Unexpected Zoho request: ${path}`);
-    }
-    return {
-      item: {
-        item_id: "item-1",
-        name: "Widget",
-        item_type: "inventory",
-        track_inventory: true,
-        locations: [{ location_id: "warehouse-1", location_stock_on_hand: "5" }],
-      },
-    };
-  };
-  const result = await handleCountSubmission({}, {
-    organizationId: "org-1",
-    locationId: "warehouse-1",
-    date: "2026-10-18",
-    counted: [{ itemId: "item-1", counted: 5 }],
-  }, request);
-  assert.equal(result.unchanged, true);
-  assert.equal(calls, 1);
-});
-
-test("adjustment account uses the item's configured purchase/COGS account", () => {
-  assert.deepEqual(
-    getItemAdjustmentAccount({
-      purchase_account_id: "account-1",
-      purchase_account_name: "Cost of Goods Sold",
-    }),
-    {
-      adjustment_account_id: "account-1",
-      adjustment_account_name: "Cost of Goods Sold",
-    },
-  );
-  assert.throws(
-    () => getItemAdjustmentAccount({ name: "Unmapped item" }),
-    /no purchase\/COGS account configured.*No adjustment was made/,
-  );
+  assert.equal(numeric("2.5", "Issue quantity"), 2.5);
+  assert.throws(() => numeric(-1, "Issue quantity"), /non-negative number/);
+  assert.throws(() => numeric("not a number", "Issue quantity"), /non-negative number/);
 });
 
 test("expense account choices include active expense and COGS accounts only", () => {
@@ -427,6 +174,7 @@ const issueRequest = {
   approvedBy: "Supervisor",
   issuedBy: "Storekeeper",
   receivedBy: "Recipient",
+  requestedFor: "Prototype team",
   notes: "Prototype testing",
   lines: [{
     itemId: "item-1",
@@ -443,6 +191,7 @@ test("normalizeIssueSubmission keeps optional workflow names and requires valid 
   const normalized = normalizeIssueSubmission(issueRequest);
   assert.equal(normalized.lines[0].quantity, 2);
   assert.equal(normalized.metadata.requestedBy, "Requester");
+  assert.equal(normalized.metadata.requestedFor, "Prototype team");
   assert.equal(normalized.metadata.approvedBy, "Supervisor");
   assert.throws(
     () => normalizeIssueSubmission({
@@ -451,6 +200,38 @@ test("normalizeIssueSubmission keeps optional workflow names and requires valid 
     }),
     /Batch allocations must be positive and add up/,
   );
+});
+
+test("issue creation persists the Zoho SKU and unit snapshots", async () => {
+  const queries = [];
+  const client = {
+    async query(sql, values = []) {
+      queries.push({ sql, values });
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const persistence = new Persistence({
+    async connect() {
+      return client;
+    },
+  });
+  const issue = normalizeIssueSubmission(issueRequest);
+  issue.lines[0] = {
+    ...issue.lines[0],
+    itemName: "Prototype part",
+    itemSku: "PART-1",
+    unit: "ea",
+  };
+
+  await persistence.createIssue(issue, "requester-1", []);
+
+  const lineInsert = queries.find(({ sql }) => sql.includes("INSERT INTO inventory_issue_lines"));
+  assert.ok(lineInsert);
+  assert.match(lineInsert.sql, /item_sku/);
+  assert.match(lineInsert.sql, /unit/);
+  assert.equal(lineInsert.values[4], "PART-1");
+  assert.equal(lineInsert.values[6], "ea");
 });
 
 test("password hashes verify without storing plaintext", async () => {
@@ -515,6 +296,23 @@ test("approval transitions reject self-approval and commit a separate approver",
   assert.ok(queries.some(({ sql }) => sql === "COMMIT"));
 });
 
+test("issuing an approved request records the handoff recipient", async () => {
+  const { persistence, queries } = mockPersistence({
+    id: "issue-1",
+    status: "approved",
+    created_by: "requester-1",
+  });
+  const transition = await persistence.transitionIssue(
+    "issue-1",
+    { id: "storekeeper-1", role: "storekeeper" },
+    "claim",
+    { receivedBy: "Alex Recipient" },
+  );
+  const update = queries.find(({ sql }) => sql.includes("jsonb_build_object('receivedBy'"));
+  assert.equal(transition.status, "claim");
+  assert.deepEqual(update.values, ["issue-1", "storekeeper-1", "Alex Recipient"]);
+});
+
 test("only the configured approver can review a routed request", async () => {
   const issue = {
     id: "issue-1",
@@ -568,6 +366,13 @@ test("startup reconciliation locks interrupted inventory issue postings", async 
 
   await persistence.initialize();
 
+  assert.ok(!queries.some((sql) =>
+    sql.includes("CREATE TABLE IF NOT EXISTS inventory_count_jobs"),
+  ));
+  assert.ok(queries.some((sql) =>
+    sql.includes("ADD COLUMN IF NOT EXISTS item_sku") &&
+    sql.includes("ADD COLUMN IF NOT EXISTS unit"),
+  ));
   assert.ok(queries.some((sql) =>
     sql.includes("SET status = 'posting_failed'") &&
     sql.includes("WHERE status = 'posting'"),
@@ -582,13 +387,36 @@ test("role section defaults preserve least-privilege app access and admins retai
     },
   });
   assert.deepEqual(await persistence.getRoleSectionAccess("requester"), {
-    stockCount: false,
     inventoryIssue: true,
     issueHistory: true,
     approvals: false,
     reports: false,
   });
   assert.ok(Object.values(await persistence.getRoleSectionAccess("admin")).every(Boolean));
+});
+
+test("legacy stock-count access is ignored without removing other saved role settings", async () => {
+  const persistence = new Persistence({
+    async query() {
+      return {
+        rows: [{
+          settings: {
+            stockCount: true,
+            inventoryIssue: false,
+            issueHistory: true,
+            approvals: true,
+            reports: false,
+          },
+        }],
+      };
+    },
+  });
+  assert.deepEqual(await persistence.getRoleSectionAccess("requester"), {
+    inventoryIssue: false,
+    issueHistory: true,
+    approvals: true,
+    reports: false,
+  });
 });
 
 test("admin can unlock an uncertain posting only after explicit retry action", async () => {
@@ -615,6 +443,8 @@ test("inventory issue verifies live stock and posts a negative Zoho adjustment",
         item: {
           item_id: "item-1",
           name: "Prototype part",
+          sku: "PART-1",
+          unit: "ea",
           item_type: "inventory",
           track_inventory: true,
           purchase_account_id: "default-expense",
@@ -630,6 +460,7 @@ test("inventory issue verifies live stock and posts a negative Zoho adjustment",
       assert.equal(adjustment.reason, "Internal Consumption");
       assert.match(adjustment.description, /Approved by \(recorded\): Supervisor/);
       assert.equal(adjustment.line_items[0].quantity_adjusted, -2);
+      assert.equal(adjustment.line_items[0].unit, "ea");
       assert.equal(adjustment.line_items[0].adjustment_account_id, "expense-1");
       assert.deepEqual(adjustment.line_items[0].batches, [
         { batch_id: "batch-1", out_quantity: 2 },

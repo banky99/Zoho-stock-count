@@ -1,10 +1,3 @@
-import {
-  indexItemsByName,
-  matchUniqueItemName,
-  parseCsv,
-  stringifyCsv,
-} from "/csv.js";
-
 const state = {
   configured: false,
   authenticated: false,
@@ -14,22 +7,14 @@ const state = {
   adminUsers: [],
   organizations: [],
   locations: [],
-  items: [],
   issueItems: [],
   issueAccounts: [],
   issueAccountsOrganizationId: "",
   pendingIssue: null,
   issues: [],
-  countAdjustmentOptions: null,
-  counted: new Map(),
-  page: 1,
-  hasMore: false,
-  loading: false,
-  search: "",
 };
 
 const $ = (selector) => document.querySelector(selector);
-const itemsBody = $("#items-body");
 let issueItemListId = 0;
 
 function escapeHtml(value) {
@@ -84,30 +69,6 @@ function formatNumber(value) {
   return new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(value);
 }
 
-function getLocationStock(item) {
-  const locationId = $("#location-select").value;
-  if (!locationId) return null;
-  const location = (item.locations || []).find(
-    (entry) => String(entry.location_id) === locationId,
-  );
-  if (
-    !location ||
-    location.location_stock_on_hand == null ||
-    String(location.location_stock_on_hand).trim() === ""
-  ) {
-    return null;
-  }
-  const stock = Number(location.location_stock_on_hand);
-  return Number.isFinite(stock) ? stock : null;
-}
-
-function varianceFor(item) {
-  if (!state.counted.has(String(item.item_id))) return null;
-  const counted = Number(state.counted.get(String(item.item_id)));
-  const stock = getLocationStock(item);
-  return stock === null ? null : counted - stock;
-}
-
 function showNotice(message, type = "success") {
   const notice = $("#notice");
   notice.className = `notice${type === "success" ? "" : ` ${type}`}`;
@@ -124,7 +85,7 @@ async function api(path, options = {}) {
   const response = await fetch(path, {
     ...options,
     headers: {
-      "X-Stockcount-Request": "same-origin",
+      "X-Inventory-Issue-Request": "same-origin",
       ...(options.body ? { "Content-Type": "application/json" } : {}),
       ...options.headers,
     },
@@ -164,13 +125,11 @@ function setConnection(connected) {
     $("#account-role").textContent = state.user.role;
     $("#account-avatar").textContent = state.user.displayName.slice(0, 2).toUpperCase();
     $("#admin-link").classList.toggle("hidden", state.user.role !== "admin");
-    $("#count-link").classList.toggle("hidden", !state.sections.stockCount);
     $("#issue-link").classList.toggle("hidden", !state.sections.inventoryIssue);
     $("#issue-history-link").classList.toggle("hidden", !state.sections.issueHistory);
     $("#approvals-link").classList.toggle("hidden", !state.sections.approvals);
     $("#reports-link").classList.toggle("hidden", !state.sections.reports);
   } else {
-    $("#count-link").classList.add("hidden");
     $("#approvals-link").classList.add("hidden");
     $("#reports-link").classList.add("hidden");
     $("#admin-link").classList.add("hidden");
@@ -179,7 +138,6 @@ function setConnection(connected) {
 
 function showWorkspace(workspace) {
   const views = {
-    count: ["count-view", "count-link", "Stock count"],
     issue: ["issue-view", "issue-link", "Inventory issue"],
     history: ["issue-history-view", "issue-history-link", "Issue history"],
     approvals: ["approvals-view", "approvals-link", "Approvals"],
@@ -187,7 +145,6 @@ function showWorkspace(workspace) {
     admin: ["admin-view", "admin-link", "User access"],
   };
   const sectionForWorkspace = {
-    count: "stockCount",
     issue: "inventoryIssue",
     history: "issueHistory",
     approvals: "approvals",
@@ -202,7 +159,7 @@ function showWorkspace(workspace) {
     showNotice("This section is disabled for your role. Contact an administrator.", "warning");
     return false;
   }
-  const [activeView, activeLink, title] = views[workspace] || views.count;
+  const [activeView, activeLink, title] = views[workspace] || views.issue;
   for (const [viewId] of Object.values(views)) {
     $(`#${viewId}`).classList.toggle("hidden", viewId !== activeView);
   }
@@ -214,16 +171,13 @@ function showWorkspace(workspace) {
   $(".breadcrumbs strong").textContent = title;
   $(".page-heading h1").innerHTML = `${escapeHtml(title)}<span class="heading-period">.</span>`;
   $(".heading-description").textContent = workspace === "issue"
-    ? "Record and allocate inventory consumption with a traceable Zoho transaction."
-    : workspace === "count"
-      ? "Make your shelves match your system. Count what's there, we'll handle the rest."
-      : "Review persistent inventory issue records, approvals, audit events, and consumption.";
+    ? "Request inventory with independent approval and a traceable Zoho transaction."
+    : "Review inventory issue requests, approvals, audit events, and consumption.";
   return true;
 }
 
 function defaultWorkspace() {
-  if (state.user?.role === "admin" || state.sections.stockCount) return "count";
-  if (state.sections.inventoryIssue) return "issue";
+  if (state.user?.role === "admin" || state.sections.inventoryIssue) return "issue";
   if (state.sections.approvals) return "approvals";
   if (state.sections.issueHistory) return "history";
   if (state.sections.reports) return "reports";
@@ -379,7 +333,7 @@ async function issuePayload() {
     workOrder: $("#issue-work-order").value.trim(),
     referenceNumber: $("#issue-reference").value.trim(),
     documentReference: $("#issue-document").value.trim(),
-    receivedBy: $("#issue-received-by").value.trim(),
+    requestedFor: $("#issue-requested-for").value.trim(),
     notes: $("#issue-notes").value.trim(),
     lines: selectedIssueLines(),
     attachments: await Promise.all(files.map(encodeFile)),
@@ -431,142 +385,12 @@ async function loadIssueTrackingOptions(button) {
   }
 }
 
-function updateStats() {
-  const countedItems = state.items.filter((item) => state.counted.has(String(item.item_id)));
-  const varianceCount = countedItems.filter((item) => {
-    const variance = varianceFor(item);
-    return variance !== null && variance !== 0;
-  }).length;
-  const countableItems = state.items.length;
-  const progress = countableItems ? Math.round((countedItems.length / countableItems) * 100) : 0;
-  $("#items-stat").textContent = formatNumber(countableItems);
-  $("#counted-stat").textContent = formatNumber(countedItems.length);
-  $("#total-stat").textContent = formatNumber(countableItems);
-  $("#variance-stat").textContent = formatNumber(varianceCount);
-  $("#progress-percent").textContent = `${progress}%`;
-  $("#progress-bar").style.width = `${progress}%`;
-  $("#progress-caption").textContent = progress === 0 ? "Ready when you are" : progress === 100 ? "Count complete" : "Nice progress";
-  $("#progress-total").textContent = `${countableItems} item${countableItems === 1 ? "" : "s"}`;
-  $("#review-button").disabled = countedItems.length === 0 || !$("#location-select").value;
-  $("#review-button").innerHTML = `Review ${countedItems.length ? `count (${countedItems.length})` : "count"} <span aria-hidden="true">→</span>`;
-  $("#action-summary-title").textContent = countedItems.length
-    ? `${countedItems.length} item${countedItems.length === 1 ? "" : "s"} counted${varianceCount ? ` · ${varianceCount} ${varianceCount === 1 ? "difference" : "differences"}` : " · no known differences"}`
-    : "You're all set.";
-  $("#action-summary-caption").textContent = countedItems.length
-    ? "Review the count before creating your Zoho adjustment."
-    : "Count any items you’ve physically checked.";
-  $("#review-counted").textContent = String(countedItems.length);
-  $("#review-variance").textContent = String(varianceCount);
-  $("#clear-counts-button").disabled = countedItems.length === 0;
-  $("#import-counts-button").disabled = !$("#location-select").value;
-  $("#export-counts-button").disabled = !$("#location-select").value;
-}
-
-function filteredItems() {
-  const term = state.search.trim().toLocaleLowerCase();
-  if (!term) return state.items;
-  return state.items.filter((item) =>
-    `${item.name || ""} ${item.sku || ""} ${item.description || ""}`
-      .toLocaleLowerCase()
-      .includes(term),
-  );
-}
-
-function varianceMarkup(item) {
-  const counted = state.counted.get(String(item.item_id)) ?? "";
-  if (counted === "") return '<span class="variance-value variance-neutral">—</span>';
-  const variance = varianceFor(item);
-  if (variance === null) {
-    return '<span class="variance-value variance-neutral" title="Zoho did not provide stock for this location">Review</span>';
-  }
-  const tone = variance > 0 ? "variance-positive" : variance < 0 ? "variance-negative" : "variance-neutral";
-  return `<span class="variance-value ${tone}">${variance > 0 ? "+" : ""}${formatNumber(variance)}</span>`;
-}
-
-function statusMarkup(item) {
-  if (!state.counted.has(String(item.item_id))) {
-    return '<span class="status-badge">Not counted</span>';
-  }
-  const variance = varianceFor(item);
-  return variance !== null && variance !== 0
-    ? '<span class="status-badge variance">Difference</span>'
-    : '<span class="status-badge counted">Counted</span>';
-}
-
-function renderItems() {
-  const filtered = filteredItems();
-  itemsBody.innerHTML = "";
-
-  if (!filtered.length) {
-    $("#table-empty").classList.remove("hidden");
-    $("#empty-title").textContent = state.items.length ? "No matching items" : "No inventory items";
-    $("#empty-description").textContent = state.items.length
-      ? "Try a different name or SKU."
-      : "This organization doesn't have any active inventory items yet.";
-  } else {
-    $("#table-empty").classList.add("hidden");
-    const rows = filtered.map((item) => {
-      const itemId = String(item.item_id);
-      const inZoho = getLocationStock(item);
-      const counted = state.counted.get(itemId) ?? "";
-      const accountLabel = item.purchase_account_name
-        ? `COGS · ${item.purchase_account_name}`
-        : "COGS account will be checked before posting";
-      return `<tr data-item-id="${escapeHtml(itemId)}">
-        <td><div class="item-cell"><span class="item-thumb" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm-8 4.5 8 4.6 8-4.6M12 12v9"/></svg></span><span><span class="item-name">${escapeHtml(item.name || "Untitled item")}</span><span class="item-description">${escapeHtml(item.description || item.item_type || "Inventory item")}</span><span class="item-account">${escapeHtml(accountLabel)}</span></span></div></td>
-        <td class="sku-cell">${escapeHtml(item.sku || "—")}</td>
-        <td><span class="stock-quantity${inZoho === null ? " unavailable" : ""}">${inZoho === null ? ($("#location-select").value ? "Not provided" : "Choose warehouse") : formatNumber(inZoho)}</span><span class="stock-unit">${escapeHtml(item.unit || "")}</span></td>
-        <td><label class="sr-only" for="count-${escapeHtml(itemId)}">Physical count for ${escapeHtml(item.name || itemId)}</label><input class="count-input" id="count-${escapeHtml(itemId)}" type="number" min="0" step="any" inputmode="decimal" placeholder="${$("#location-select").value ? "Enter qty" : "Choose warehouse"}" value="${escapeHtml(counted)}" data-count-input="${escapeHtml(itemId)}" ${$("#location-select").value ? "" : "disabled"}></td>
-        <td>${varianceMarkup(item)}</td><td>${statusMarkup(item)}</td>
-      </tr>`;
-    });
-    itemsBody.innerHTML = rows.join("");
-  }
-
-  const shown = filtered.length;
-  $("#table-summary").textContent = state.search
-    ? `Showing ${shown} matching item${shown === 1 ? "" : "s"} · ${state.items.length} loaded`
-    : `${shown} item${shown === 1 ? "" : "s"} loaded${state.hasMore ? " · more available" : ""}`;
-  $("#load-more-button").classList.toggle("hidden", !state.hasMore);
-  $("#load-more-button").disabled = state.loading;
-  $("#load-more-button").textContent = state.loading ? "Loading…" : "Load more items ↓";
-  updateStats();
-}
-
-async function loadItems({ append = false, preserveCounts = false } = {}) {
-  const organizationId = $("#organization-select").value;
-  if (!organizationId) return;
-  state.loading = true;
-  if (!append) {
-    state.page = 1;
-    state.items = [];
-    if (!preserveCounts) state.counted.clear();
-  }
-  renderItems();
-  try {
-    const data = await api(`/api/items?organization_id=${encodeURIComponent(organizationId)}&page=${state.page}`);
-    state.items = append ? [...state.items, ...data.items] : data.items;
-    const pageContext = data.pageContext || {};
-    state.hasMore = Boolean(pageContext.has_more_page);
-    if (state.hasMore) state.page += 1;
-  } catch (error) {
-    showNotice(error.message, "error");
-    state.hasMore = false;
-  } finally {
-    state.loading = false;
-    renderItems();
-  }
-}
-
 async function loadLocations() {
-  const organizationId = $("#organization-select").value;
-  const select = $("#location-select");
+  const organizationId = $("#issue-organization-select").value;
   const issueSelect = $("#issue-location-select");
   state.locations = [];
-  select.innerHTML = '<option value="">Loading warehouses…</option>';
   issueSelect.innerHTML = '<option value="">Loading warehouses…</option>';
   if (!organizationId) {
-    select.innerHTML = '<option value="">Select an organization first.</option>';
     issueSelect.innerHTML = '<option value="">Select an organization first.</option>';
     return;
   }
@@ -578,32 +402,27 @@ async function loadLocations() {
   const options = `<option value="">${placeholder}</option>` + state.locations
     .map((location) => `<option value="${escapeHtml(location.location_id)}">${escapeHtml(location.location_name || "Unnamed location")}</option>`)
     .join("");
-  select.innerHTML = options;
   issueSelect.innerHTML = options;
   if (state.locations.length === 1) {
-    select.value = String(state.locations[0].location_id);
+    issueSelect.value = String(state.locations[0].location_id);
   }
-  issueSelect.value = select.value;
 }
 
 async function loadOrganizations() {
   const data = await api("/api/organizations");
   state.organizations = data.organizations || [];
-  const select = $("#organization-select");
   const options = state.organizations
     .map((organization) => `<option value="${escapeHtml(organization.organization_id)}">${escapeHtml(organization.name || "Organization")}</option>`)
     .join("");
-  select.innerHTML = options;
   $("#issue-organization-select").innerHTML = options;
   if (!state.organizations.length) {
     throw new Error("No Zoho Inventory organizations were found for this account.");
   }
   await loadLocations();
-  await loadItems();
 }
 
 async function fetchAllZohoItems() {
-  const organizationId = $("#organization-select").value;
+  const organizationId = $("#issue-organization-select").value;
   if (!organizationId) throw new Error("Select a Zoho organization first.");
   const items = [];
   for (let page = 1; page <= 1000; page++) {
@@ -616,206 +435,19 @@ async function fetchAllZohoItems() {
   throw new Error("Zoho returned more inventory pages than the app can load safely.");
 }
 
-function downloadCsv(filename, contents) {
-  const url = URL.createObjectURL(new Blob([contents], { type: "text/csv;charset=utf-8" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
-}
-
-async function exportItems() {
-  const organizationId = $("#organization-select").value;
-  const response = await fetch(
-    `/api/items/export?organization_id=${encodeURIComponent(organizationId)}`,
-    { headers: { "X-Stockcount-Request": "same-origin" } },
-  );
-  if (!response.ok) {
-    let data = {};
-    try {
-      data = await response.json();
-    } catch {
-      throw new Error("Could not export the item catalog.");
-    }
-    throw new Error(data.error || "Could not export the item catalog.");
-  }
-  downloadCsv(`zoho-items-${today()}.csv`, await response.blob());
-}
-
-async function exportCountSheet() {
-  const locationId = $("#location-select").value;
-  if (!locationId) throw new Error("Select a warehouse before exporting a count sheet.");
-  showNotice("Loading all Zoho inventory for the count sheet…", "warning");
-  const items = await fetchAllZohoItems();
-  const locationName = $("#location-select").selectedOptions[0]?.textContent || "";
-  const headers = [
-    "item_name",
-    "location_id",
-    "location_name",
-    "system_quantity",
-    "counted_qty",
-  ];
-  const rows = items.map((item) => {
-    const stock = getLocationStock(item);
-    return [
-      item.name,
-      locationId,
-      locationName,
-      stock ?? "",
-      state.counted.get(String(item.item_id)) ?? "",
-    ];
-  });
-  downloadCsv(`zoho-count-${today()}.csv`, stringifyCsv(headers, rows));
-  showNotice(`Exported a count sheet for ${items.length} items at ${locationName}.`);
-}
-
-function showImportResults(title, summary, results) {
-  $("#results-title").textContent = title;
-  $("#results-summary").textContent = summary;
-  $("#results-list").innerHTML = results.length
-    ? results.map((result) => {
-      const status = result.status === "updated" || result.status === "counted"
-        ? "result-updated"
-        : result.status === "error"
-          ? "result-error"
-          : "result-skipped";
-      return `<div class="result-row"><strong>${escapeHtml(result.itemName || result.sku || result.itemId || `Row ${result.row}`)}</strong><span class="${status}">${escapeHtml(result.status)}</span><span class="${status}">${escapeHtml(result.message)}</span></div>`;
-    }).join("")
-    : '<div class="result-row"><strong>Complete</strong><span class="result-updated">done</span><span class="result-updated">No row-level issues.</span></div>';
-  $("#results-dialog").showModal();
-}
-
-async function importCountFile(file) {
-  if (file.size > 1_000_000) throw new Error("Count CSV must be no larger than 1 MB.");
-  const { headers, rows } = parseCsv(await file.text(), 20_000);
-  const nameColumn = headers.includes("item_name")
-    ? "item_name"
-    : headers.includes("name")
-      ? "name"
-      : null;
-  if (!nameColumn) {
-    throw new Error("Count CSV must include an item_name column (or a name column).");
-  }
-  const quantityColumns = ["counted_qty", "counted_quantity", "quantity", "qty"]
-    .filter((header) => headers.includes(header));
-  if (!quantityColumns.length) {
-    throw new Error("Count CSV must include a counted_qty, counted_quantity, quantity, or qty column.");
-  }
-  if (quantityColumns.length > 1) {
-    throw new Error("Use only one quantity column: counted_qty, counted_quantity, quantity, or qty.");
-  }
-  const quantityColumn = quantityColumns[0];
-  const countRows = rows.filter((row) => row[quantityColumn] !== "");
-  if (!countRows.length) throw new Error(`No values were found in the ${quantityColumn} column.`);
-  if (countRows.length > 1000) {
-    throw new Error("Import up to 1,000 counted items at a time to keep one adjustment safe to post.");
-  }
-
-  const locationIds = [...new Set(
-    countRows.map((row) => row.location_id).filter((value) => value),
-  )];
-  if (locationIds.length > 1) {
-    throw new Error("Import one warehouse per count file.");
-  }
-  const selectedLocationId = $("#location-select").value;
-  if (locationIds.length === 1 && selectedLocationId && locationIds[0] !== selectedLocationId) {
-    throw new Error("The CSV warehouse does not match the selected warehouse. Select the matching warehouse and retry.");
-  }
-
-  const items = await fetchAllZohoItems();
-  const itemsByName = indexItemsByName(items);
-
-  const errors = [];
-  const staged = new Map();
-  for (const [index, row] of countRows.entries()) {
-    const name = String(row[nameColumn] || "").trim();
-    if (!name) {
-      errors.push({ row: index + 2, itemName: "", status: "error", message: "Item name is required." });
-      continue;
-    }
-    const match = matchUniqueItemName(itemsByName, name);
-    if (match.status !== "matched") {
-      errors.push({
-        row: index + 2,
-        itemName: name,
-        status: "error",
-        message: match.status === "ambiguous"
-          ? "This item name is not unique in Zoho. No counts were imported."
-          : "Item name was not found in the selected Zoho organization.",
-      });
-      continue;
-    }
-    const item = match.item;
-    const quantity = Number(row[quantityColumn]);
-    if (!Number.isFinite(quantity) || quantity < 0 || quantity > 1_000_000_000) {
-      errors.push({ row: index + 2, itemName: item.name, status: "error", message: "Counted quantity must be a non-negative number." });
-      continue;
-    }
-    const key = String(item.item_id);
-    if (staged.has(key)) {
-      errors.push({ row: index + 2, itemName: item.name, status: "error", message: "Item appears more than once in this count file." });
-      continue;
-    }
-    staged.set(key, { item, quantity });
-  }
-
-  if (errors.length) {
-    showImportResults(
-      "Count import needs attention",
-      `${errors.length} row issue${errors.length === 1 ? "" : "s"} found. No counts were imported.`,
-      errors,
-    );
-    return;
-  }
-
-  const importedLocationId = locationIds[0];
-  if (!selectedLocationId && importedLocationId) {
-    const matchingLocation = state.locations.find(
-      (location) => String(location.location_id) === importedLocationId,
-    );
-    if (!matchingLocation) throw new Error("The CSV warehouse is not available in the selected organization.");
-    $("#location-select").value = importedLocationId;
-  }
-  if (!$("#location-select").value) {
-    throw new Error("Select a warehouse or import a count sheet containing its location_id.");
-  }
-  if (selectedLocationId !== $("#location-select").value) state.counted.clear();
-
-  state.items = items;
-  state.hasMore = false;
-  state.page = 1;
-  for (const [itemId, entry] of staged) {
-    state.counted.set(itemId, String(entry.quantity));
-  }
-  renderItems();
-  showImportResults(
-    "Counts imported",
-    `${staged.size} item${staged.size === 1 ? "" : "s"} added to the count sheet. Review them before posting.`,
-    [...staged.values()].map(({ item }) => ({
-      itemName: item.name,
-      status: "counted",
-      message: "Counted quantity imported; not posted to Zoho yet.",
-    })),
-  );
-}
-
 async function initialize() {
   $("#today-label").textContent = new Intl.DateTimeFormat(undefined, {
     weekday: "long",
     month: "long",
     day: "numeric",
   }).format(new Date()).toUpperCase();
-  $("#adjustment-date").value = today();
   $("#issue-date").value = today();
   const query = new URLSearchParams(location.search);
   if (query.has("connection")) {
     const result = query.get("connection");
     if (result === "success") showNotice("Your Zoho Inventory account is connected.");
     else if (result === "denied") showNotice("Zoho authorization was cancelled. Connect again whenever you're ready.", "warning");
-    else showNotice("Zoho couldn't complete the connection. Check your OAuth settings and try again.", "error");
+    else showNotice("Zoho couldn't complete the connection. Check the server logs, OAuth redirect URI, and TOKEN_ENCRYPTION_KEY.", "error");
     history.replaceState({}, "", "/");
   }
   try {
@@ -841,14 +473,13 @@ async function initialize() {
       : "Add your OAuth credentials to .env, then restart the app.";
     if (status.connected) {
       setConnection(true);
-      if (state.sections.stockCount || state.sections.inventoryIssue || state.user.role === "admin") {
+      if (state.sections.inventoryIssue || state.user.role === "admin") {
         await loadOrganizations();
       }
     } else {
       setConnection(false);
     }
     const hashWorkspaces = {
-      "#count-workspace": "count",
       "#issue-view": "issue",
       "#issue-history-view": "history",
       "#approvals-view": "approvals",
@@ -860,7 +491,6 @@ async function initialize() {
       (requestedWorkspace === "admin"
         ? state.user.role === "admin"
         : state.user.role === "admin" || state.sections[({
-          count: "stockCount",
           issue: "inventoryIssue",
           history: "issueHistory",
           approvals: "approvals",
@@ -881,13 +511,6 @@ async function initialize() {
       } else if (workspace === "issue" && status.connected) {
         await prepareIssueForm();
       }
-    }
-    const activeCountJobId = sessionStorage.getItem("stockcountActiveCountJobId");
-    if (activeCountJobId) {
-      void watchCountJob(activeCountJobId);
-    } else {
-      const pendingCountRequestId = sessionStorage.getItem("stockcountPendingCountRequestId");
-      if (pendingCountRequestId) void resumePendingCountJob(pendingCountRequestId);
     }
   } catch (error) {
     setConnection(false);
@@ -922,81 +545,6 @@ $("#access-form").addEventListener("submit", async (event) => {
 function beginOAuth() {
   if (state.configured) location.assign("/api/auth/start");
   else showNotice("Add ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET to .env, then restart the server.", "warning");
-}
-
-function renderCountAdjustmentOptions(options) {
-  state.countAdjustmentOptions = options;
-  const reportingTags = $("#count-reporting-tags");
-  reportingTags.innerHTML = options.reportingTags.length
-    ? `<span class="metadata-heading">Reporting tags</span>${options.reportingTags.map((tag) => `
-      <label>${escapeHtml(tag.label)}${tag.required ? "" : ' <span class="optional-label">optional</span>'}
-        <select data-reporting-tag="${escapeHtml(tag.id)}" ${tag.required ? "required" : ""}>
-          <option value="">${tag.required ? "Select an option…" : "No option selected"}</option>
-          ${tag.options.map((option) => `<option value="${escapeHtml(option.value)}">${escapeHtml(option.label)}</option>`).join("")}
-        </select>
-      </label>
-    `).join("")}`
-    : '<p class="metadata-empty">No reporting tags are enabled for inventory adjustments.</p>';
-
-  const customFields = $("#count-custom-fields");
-  const requiredFields = options.fields.filter((field) => field.required);
-  const optionalFields = options.fields.filter((field) => !field.required);
-  customFields.innerHTML = [
-    options.fields.length ? '<span class="metadata-heading">Custom fields</span>' : "",
-    ...requiredFields.map((field) => customFieldControl(field, true)),
-    optionalFields.length
-      ? `<label>Custom field <span class="optional-label">optional</span>
-          <select id="optional-custom-field">
-            <option value="">Select a field…</option>
-            ${optionalFields.map((field) => `<option value="${escapeHtml(field.id)}">${escapeHtml(field.label)}</option>`).join("")}
-          </select>
-        </label>
-        <div id="optional-custom-field-value"></div>`
-      : "",
-    options.fields.length ? "" : '<p class="metadata-empty">No custom fields are configured for inventory adjustments.</p>',
-  ].join("");
-}
-
-function customFieldControl(field, required) {
-  const requiredAttribute = required ? "required" : "";
-  const placeholder = required ? "Select a value…" : "No value";
-  const control = field.options.length
-    ? `<select data-custom-field="${escapeHtml(field.id)}" ${requiredAttribute}>
-        <option value="">${placeholder}</option>
-        ${field.options.map((option) => `<option value="${escapeHtml(option.value)}">${escapeHtml(option.label)}</option>`).join("")}
-      </select>`
-    : `<input data-custom-field="${escapeHtml(field.id)}" type="text" maxlength="1000" ${requiredAttribute}>`;
-  return `<label>${escapeHtml(field.label)}${required ? "" : ' <span class="optional-label">optional</span>'}${control}</label>`;
-}
-
-async function openReview() {
-  if (!$("#location-select").value) {
-    showNotice("Select a warehouse before reviewing this count.", "warning");
-    return;
-  }
-  const counted = state.items.filter((item) => state.counted.has(String(item.item_id)));
-  $("#review-counted").textContent = String(counted.length);
-  $("#review-variance").textContent = String(
-    counted.filter((item) => {
-      const variance = varianceFor(item);
-      return variance !== null && variance !== 0;
-    }).length,
-  );
-  $("#review-warehouse").textContent =
-    $("#location-select").selectedOptions[0]?.textContent || "Selected warehouse";
-  $("#adjustment-date").value = today();
-  $("#review-button").disabled = true;
-  try {
-    const organizationId = $("#organization-select").value;
-    const options = await api(`/api/count-adjustment-options?organization_id=${encodeURIComponent(organizationId)}`);
-    renderCountAdjustmentOptions(options);
-    $("#count-description").value = "Quantity adjustment created after a physical stock count.";
-    $("#review-dialog").showModal();
-  } catch (error) {
-    showNotice(`Could not load Zoho adjustment fields: ${error.message}`, "error");
-  } finally {
-    updateStats();
-  }
 }
 
 async function openIssueReview(event) {
@@ -1040,7 +588,9 @@ async function openIssueReview(event) {
       line.serialNumbers.length ? `Serials: ${line.serialNumbers.join(", ")}` : "",
       line.storageId ? `Bin ID: ${line.storageId}` : "",
     ].filter(Boolean);
-    return `<div class="issue-review-line"><strong>${escapeHtml(item?.name || line.itemId)} · ${formatNumber(line.quantity)}</strong><span>${escapeHtml(accountName)} (${escapeHtml(accountId)})</span>${allocations.length ? `<small>${escapeHtml(allocations.join(" · "))}</small>` : ""}</div>`;
+    const itemLabel = `${item?.name || line.itemId}${item?.sku ? ` · ${item.sku}` : ""}`;
+    const quantity = `${formatNumber(line.quantity)}${item?.unit ? ` ${item.unit}` : ""}`;
+    return `<div class="issue-review-line"><strong>${escapeHtml(itemLabel)} · ${escapeHtml(quantity)}</strong><span>${escapeHtml(accountName)} (${escapeHtml(accountId)})</span>${allocations.length ? `<small>${escapeHtml(allocations.join(" · "))}</small>` : ""}</div>`;
   }).join("");
   $("#issue-review-dialog").showModal();
 }
@@ -1078,179 +628,6 @@ async function submitIssue() {
   } finally {
     button.disabled = false;
     button.innerHTML = 'Submit for approval <span aria-hidden="true">→</span>';
-  }
-}
-
-async function submitCount() {
-  const organizationId = $("#organization-select").value;
-  const counted = state.items
-    .filter((item) => state.counted.has(String(item.item_id)))
-    .map((item) => ({
-      itemId: String(item.item_id),
-      counted: Number(state.counted.get(String(item.item_id))),
-    }));
-  if (!counted.length) return;
-
-  const hasKnownDifferences = Number($("#review-variance").textContent) > 0;
-  const missingRequired = [...$("#review-dialog").querySelectorAll("[required]")]
-    .filter((field) => hasKnownDifferences || !field.matches("[data-reporting-tag], [data-custom-field]"))
-    .find((field) => !field.value.trim());
-  if (missingRequired) {
-    missingRequired.reportValidity();
-    return;
-  }
-  const reportingTags = [...$("#count-reporting-tags").querySelectorAll("[data-reporting-tag]")]
-    .filter((field) => field.value)
-    .map((field) => ({ tagId: field.dataset.reportingTag, optionId: field.value }));
-  const customFields = [...$("#count-custom-fields").querySelectorAll("[data-custom-field]")]
-    .filter((field) => field.value.trim())
-    .map((field) => ({ fieldId: field.dataset.customField, value: field.value.trim() }));
-
-  const button = $("#submit-count-button");
-  button.disabled = true;
-  button.textContent = "Starting count…";
-  let clientRequestId = sessionStorage.getItem("stockcountPendingCountRequestId");
-  if (!clientRequestId) {
-    clientRequestId = crypto.randomUUID();
-    sessionStorage.setItem("stockcountPendingCountRequestId", clientRequestId);
-  }
-  const payload = {
-    clientRequestId,
-    organizationId,
-    locationId: $("#location-select").value,
-    date: $("#adjustment-date").value,
-    referenceNumber: $("#reference-number").value.trim(),
-    description: $("#count-description").value.trim(),
-    reportingTags,
-    customFields,
-    counted,
-  };
-  try {
-    let job;
-    try {
-      job = await api("/api/counts", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
-    } catch (error) {
-      if (error.status && error.status < 500) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      job = await api("/api/counts", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
-    }
-    sessionStorage.removeItem("stockcountPendingCountRequestId");
-    sessionStorage.setItem("stockcountActiveCountJobId", job.jobId);
-    $("#review-dialog").close();
-    $("#count-progress-title").textContent = "Creating your adjustment";
-    $("#count-progress-bar").max = Math.max(counted.length, 1);
-    $("#count-progress-bar").value = 0;
-    $("#count-progress-message").textContent = "Waiting to verify live stock.";
-    $("#count-progress-detail").textContent = `0 of ${counted.length} items verified.`;
-    $("#count-progress-dialog").showModal();
-    await watchCountJob(job.jobId);
-  } catch (error) {
-    if (error.status === 409) {
-      try {
-        const job = await api(
-          `/api/counts/request/${encodeURIComponent(clientRequestId)}`,
-        );
-        sessionStorage.removeItem("stockcountPendingCountRequestId");
-        sessionStorage.setItem("stockcountActiveCountJobId", job.jobId);
-        $("#review-dialog").close();
-        $("#count-progress-title").textContent = "Resuming earlier count";
-        $("#count-progress-message").textContent =
-          "A previous submission exists; the edited count was not sent.";
-        $("#count-progress-dialog").showModal();
-        await watchCountJob(job.jobId);
-        return;
-      } catch (resumeError) {
-        showNotice(resumeError.message, "error");
-        return;
-      }
-    }
-    if (error.status && error.status < 500) {
-      sessionStorage.removeItem("stockcountPendingCountRequestId");
-    }
-    showNotice(
-      error.status && error.status < 500
-        ? error.message
-        : `${error.message} The submission may have been accepted; retry this same count to safely retrieve its status.`,
-      "error",
-    );
-  } finally {
-    button.disabled = false;
-    button.innerHTML = 'Create adjustment <span aria-hidden="true">→</span>';
-  }
-}
-
-async function resumePendingCountJob(clientRequestId) {
-  try {
-    const job = await api(
-      `/api/counts/request/${encodeURIComponent(clientRequestId)}`,
-    );
-    sessionStorage.removeItem("stockcountPendingCountRequestId");
-    sessionStorage.setItem("stockcountActiveCountJobId", job.jobId);
-    void watchCountJob(job.jobId);
-  } catch (error) {
-    if (error.status === 404) {
-      sessionStorage.removeItem("stockcountPendingCountRequestId");
-      return;
-    }
-    showNotice(`Could not check the previous count submission: ${error.message}`, "warning");
-  }
-}
-
-async function watchCountJob(jobId) {
-  const dialog = $("#count-progress-dialog");
-  if (!dialog.open) dialog.showModal();
-  while (true) {
-    let job;
-    try {
-      job = await api(`/api/counts/${encodeURIComponent(jobId)}`);
-    } catch (error) {
-      if ([401, 403, 404].includes(error.status)) {
-        sessionStorage.removeItem("stockcountActiveCountJobId");
-        dialog.close();
-        showNotice(error.message, "error");
-        return;
-      }
-      $("#count-progress-message").textContent = "Connection interrupted; checking the count status again.";
-      $("#count-progress-detail").textContent = error.message;
-      await new Promise((resolve) => setTimeout(resolve, 5000));
-      continue;
-    }
-
-    $("#count-progress-message").textContent = job.stage;
-    $("#count-progress-bar").max = Math.max(job.progressTotal, 1);
-    $("#count-progress-bar").value = job.progressCurrent;
-    $("#count-progress-detail").textContent =
-      `${job.progressCurrent} of ${job.progressTotal} items verified.`;
-
-    if (job.status === "completed") {
-      sessionStorage.removeItem("stockcountActiveCountJobId");
-      dialog.close();
-      const result = job.result;
-      $("#success-message").textContent = result.unchanged
-        ? result.message
-        : `${result.message}${result.changedItems ? ` ${result.changedItems} item${result.changedItems === 1 ? "" : "s"} adjusted.` : ""}${result.adjustmentId ? ` Reference: ${result.adjustmentId}.` : ""}`;
-      $("#success-dialog").showModal();
-      state.counted.clear();
-      return;
-    }
-    if (job.status === "failed" || job.status === "uncertain") {
-      sessionStorage.removeItem("stockcountActiveCountJobId");
-      dialog.close();
-      showNotice(
-        job.status === "uncertain"
-          ? `${job.error} Do not retry until you confirm in Zoho whether the adjustment was created.`
-          : job.error,
-        "error",
-      );
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 5000));
   }
 }
 
@@ -1430,6 +807,8 @@ async function showIssueDetails(issueId) {
     ["Assigned approver", issue.assigned_approver],
     ["Approved by", issue.approved_by],
     ["Issued by", issue.issued_by],
+    ["Requested for", metadata.requestedFor],
+    ["Received by", metadata.receivedBy],
     ["Department / cost center", [metadata.department, metadata.costCenter].filter(Boolean).join(" / ")],
     ["Project / work order", [metadata.project, metadata.workOrder].filter(Boolean).join(" / ")],
     ["Reason", issue.reason],
@@ -1445,7 +824,7 @@ async function showIssueDetails(issueId) {
   ).join("")}</ul>`
     : "";
   const lines = `<h3>Items</h3><ul>${issue.lines.map((line) =>
-    `<li>${escapeHtml(line.item_name)} · ${formatNumber(Number(line.quantity))} · ${escapeHtml(line.adjustment_account_name || line.adjustment_account_id)}</li>`,
+    `<li>${escapeHtml(line.item_name)}${line.item_sku ? ` · ${escapeHtml(line.item_sku)}` : ""} · ${formatNumber(Number(line.quantity))}${line.unit ? ` ${escapeHtml(line.unit)}` : ""} · ${escapeHtml(line.adjustment_account_name || line.adjustment_account_id)}</li>`,
   ).join("")}</ul>`;
   const audit = `<h3>Audit trail</h3><ol class="audit-events">${issue.events.map((event) =>
     `<li><strong>${escapeHtml(event.action.replaceAll("_", " "))}</strong> · ${escapeHtml(event.actor)} · ${escapeHtml(formatIssueDate(event.created_at))}${event.details?.reason ? ` — ${escapeHtml(event.details.reason)}` : ""}</li>`,
@@ -1470,13 +849,18 @@ async function performIssueAction(button) {
     if (!reason?.trim()) return;
     body = { reason: reason.trim() };
   }
-  if (action === "issue" && !confirm("Post this approved issue to Zoho and deduct stock now?")) return;
+  if (action === "issue") {
+    const receivedBy = prompt("Who is receiving the stock?");
+    if (!receivedBy?.trim()) return;
+    body = { receivedBy: receivedBy.trim() };
+    if (!confirm("Post this approved issue to Zoho and deduct stock now?")) return;
+  }
   if (action === "retry" && !confirm("First confirm in Zoho that no adjustment exists for this issue. Unlock it for another posting attempt?")) return;
   button.disabled = true;
   try {
     const result = await api(`/api/issues/${encodeURIComponent(issueId)}/${suffix}`, {
       method: "POST",
-      ...(["approve", "reject"].includes(action) ? { body: JSON.stringify(body || {}) } : {}),
+      ...(["approve", "reject", "issue"].includes(action) ? { body: JSON.stringify(body || {}) } : {}),
     });
     showNotice(result.message || `Issue ${result.status.replaceAll("_", " ")}.`);
     try {
@@ -1491,63 +875,32 @@ async function performIssueAction(button) {
   }
 }
 
-itemsBody.addEventListener("input", (event) => {
-  const input = event.target.closest("[data-count-input]");
-  if (!input) return;
-  const itemId = input.dataset.countInput;
-  if (input.value === "") state.counted.delete(itemId);
-  else if (Number.isFinite(Number(input.value)) && Number(input.value) >= 0) {
-    state.counted.set(itemId, input.value);
-  }
-  const item = state.items.find((candidate) => String(candidate.item_id) === itemId);
-  const row = input.closest("tr");
-  if (item && row) {
-    row.children[4].innerHTML = varianceMarkup(item);
-    row.children[5].innerHTML = statusMarkup(item);
-  }
-  updateStats();
-});
-
 $("#connect-button").addEventListener("click", beginOAuth);
 $("#setup-connect-button").addEventListener("click", beginOAuth);
 $("#refresh-button").addEventListener("click", () => {
-  if (state.connected) void loadItems();
+  if (state.connected) {
+    state.issueItems = [];
+    void prepareIssueForm();
+  }
   else void initialize();
 });
 $("#disconnect-button").addEventListener("click", async () => {
   try {
     await api("/api/auth/disconnect", { method: "POST" });
-    state.items = [];
-    state.counted.clear();
+    state.issueItems = [];
     setConnection(false);
-    renderItems();
     showNotice("Your Zoho Inventory account has been disconnected.");
   } catch (error) {
     showNotice(error.message, "error");
   }
 });
-$("#organization-select").addEventListener("change", async () => {
-  $("#issue-organization-select").value = $("#organization-select").value;
-  state.issueItems = [];
-  state.issueAccounts = [];
-  state.issueAccountsOrganizationId = "";
-  $("#issue-lines").innerHTML = "";
-  try {
-    await loadLocations();
-    await loadItems();
-  } catch (error) {
-    showNotice(error.message, "error");
-  }
-});
 $("#issue-organization-select").addEventListener("change", async () => {
-  $("#organization-select").value = $("#issue-organization-select").value;
   state.issueItems = [];
   state.issueAccounts = [];
   state.issueAccountsOrganizationId = "";
   $("#issue-lines").innerHTML = "";
   try {
     await loadLocations();
-    await loadItems();
     if (!$("#issue-view").classList.contains("hidden")) {
       await prepareIssueForm();
     }
@@ -1555,20 +908,7 @@ $("#issue-organization-select").addEventListener("change", async () => {
     showNotice(error.message, "error");
   }
 });
-$("#location-select").addEventListener("change", () => {
-  $("#issue-location-select").value = $("#location-select").value;
-  if (state.counted.size) {
-    state.counted.clear();
-    showNotice("Counts cleared because the warehouse changed. Enter the physical counts for the selected warehouse.", "warning");
-  }
-  renderItems();
-});
 $("#issue-location-select").addEventListener("change", () => {
-  $("#location-select").value = $("#issue-location-select").value;
-  if (state.counted.size) {
-    state.counted.clear();
-    showNotice("Counts cleared because the warehouse changed. Enter the physical counts for the selected warehouse.", "warning");
-  }
   $("#issue-lines").querySelectorAll(".issue-line").forEach((row) => {
     row.querySelector("[data-batch-select]").innerHTML = '<option value="">Not batch allocated</option>';
     row.querySelector("[data-serial-select]").innerHTML = '<option disabled>Load serial numbers first</option>';
@@ -1578,40 +918,6 @@ $("#issue-location-select").addEventListener("change", () => {
       $("#issue-location-select").value,
     );
   });
-  renderItems();
-});
-$("#search-input").addEventListener("input", (event) => {
-  state.search = event.target.value;
-  renderItems();
-});
-$("#load-more-button").addEventListener("click", () => void loadItems({ append: true }));
-$("#clear-counts-button").addEventListener("click", () => {
-  state.counted.clear();
-  renderItems();
-});
-$("#export-items-button").addEventListener("click", () => {
-  void exportItems().catch((error) => showNotice(error.message, "error"));
-});
-$("#export-counts-button").addEventListener("click", () => {
-  void exportCountSheet().catch((error) => showNotice(error.message, "error"));
-});
-$("#import-counts-button").addEventListener("click", () => $("#counts-file-input").click());
-$("#counts-file-input").addEventListener("change", (event) => {
-  const [file] = event.target.files || [];
-  event.target.value = "";
-  if (file) void importCountFile(file).catch((error) => showNotice(error.message, "error"));
-});
-$("#review-button").addEventListener("click", openReview);
-$("#count-custom-fields").addEventListener("change", (event) => {
-  if (event.target.id !== "optional-custom-field") return;
-  const field = state.countAdjustmentOptions?.fields.find(
-    (candidate) => candidate.id === event.target.value,
-  );
-  $("#optional-custom-field-value").innerHTML = field ? customFieldControl(field, false) : "";
-});
-$("#count-link").addEventListener("click", (event) => {
-  event.preventDefault();
-  showWorkspace("count");
 });
 $("#issue-link").addEventListener("click", async (event) => {
   event.preventDefault();
@@ -1887,9 +1193,7 @@ $("#logout-button").addEventListener("click", async () => {
     state.user = null;
     state.authenticated = false;
     state.connected = false;
-    state.items = [];
     state.issueItems = [];
-    state.counted.clear();
     setConnection(false);
     $("#app-shell").classList.add("hidden");
     $("#access-gate").classList.remove("hidden");
@@ -1906,7 +1210,7 @@ $("#issue-detail-content").addEventListener("click", async (event) => {
   event.preventDefault();
   try {
     const response = await fetch(link.href, {
-      headers: { "X-Stockcount-Request": "same-origin" },
+      headers: { "X-Inventory-Issue-Request": "same-origin" },
     });
     if (!response.ok) {
       let data = {};
@@ -1923,25 +1227,5 @@ $("#issue-detail-content").addEventListener("click", async (event) => {
     showNotice(error.message, "error");
   }
 });
-$("#cancel-review-button").addEventListener("click", () => $("#review-dialog").close());
-$("#submit-count-button").addEventListener("click", () => void submitCount());
-$("#finish-button").addEventListener("click", () => {
-  $("#success-dialog").close();
-  $("#reference-number").value = "";
-  void loadItems();
-});
-$("#close-results-button").addEventListener("click", () => $("#results-dialog").close());
 $("#notice-close").addEventListener("click", hideNotice);
-$("#history-link").addEventListener("click", (event) => {
-  event.preventDefault();
-  showNotice("Count history is coming soon. Completed adjustments are available in Zoho Inventory.", "warning");
-});
-document.addEventListener("keydown", (event) => {
-  if (event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey &&
-      !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) {
-    event.preventDefault();
-    $("#search-input").focus();
-  }
-});
-
 void initialize();
