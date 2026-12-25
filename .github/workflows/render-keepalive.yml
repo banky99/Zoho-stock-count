@@ -10,9 +10,24 @@ permissions: {}
 jobs:
   ping:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Ping Render health endpoint
-        run: >-
-          curl --fail --silent --show-error --max-time 60
-          --retry 2 --retry-delay 5
-          https://zoho-stock-count.onrender.com/healthz
+        shell: bash
+        run: |
+          url="https://zoho-stock-count.onrender.com/healthz"
+          # Render's edge sometimes answers GitHub's runners with 429 for a
+          # short spell. Back off longer instead of failing within seconds.
+          for attempt in 1 2 3 4 5; do
+            code=$(curl --silent --output /dev/null --write-out '%{http_code}' \
+              --max-time 60 "$url" || echo 000)
+            echo "Attempt $attempt: HTTP $code"
+            if [ "$code" = "200" ]; then exit 0; fi
+            if [ "$attempt" -lt 5 ]; then sleep $((attempt * 20)); fi
+          done
+          if [ "$code" = "429" ]; then
+            echo "::warning::Render rate-limited every ping (HTTP 429). Skipping this run; the next schedule will try again."
+            exit 0
+          fi
+          echo "::error::Health check failed with HTTP $code"
+          exit 1
